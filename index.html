@@ -3473,7 +3473,7 @@ const freshState = () => ({
 let bulbs = load("bulbs", []).map(b => ({ ...b, ...freshState() }));
 let scenes = load("scenes", []);
 let selected = new Set();
-const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name }) => ({ id, code, name })));
+const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name, deviceId }) => ({ id, code, name, deviceId })));
 const saveScenes = () => store("scenes", scenes);
 const newId = () => Math.random().toString(36).slice(2, 10);
 
@@ -3556,7 +3556,8 @@ async function connect(b, onStep, device) {
     lamp.keepAlive();
     await readBulb(b, lamp);
     if (!lamp.btp?.open) throw fault("timeout");
-    Object.assign(b, { lamp, device, online: true, leaving: false, since: Date.now() });
+    Object.assign(b, { lamp, device, online: true, leaving: false, since: Date.now(), deviceId: device.id });
+    if (bulbs.includes(b)) saveBulbs();
     log(`${b.name}: connected`);
   } catch (e) {
     log(`${b.name}: failed [${e.code ?? e.name}] ${e.message}`);
@@ -4013,6 +4014,19 @@ addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = tr
 log("Page opened");
 drawScenes();
 draw();
+
+// Some browsers remember bulbs that were picked before. There, reconnect without asking again.
+async function resume() {
+  if (!navigator.bluetooth?.getDevices) return;
+  const known = await navigator.bluetooth.getDevices();
+  log(`Browser remembers ${known.length} device(s)`);
+  for (const b of [...bulbs]) {
+    const device = b.deviceId && known.find(d => d.id === b.deviceId);
+    if (!device || demo || b.online || connecting) continue;
+    try { await connect(b, null, device); toast(`${b.name} is back`); } catch { /* logged; the Connect button still works */ }
+  }
+}
+resume().catch(e => log(`Can't look up earlier bulbs: ${e.message}`));
 </script>
 </body>
 </html>
