@@ -3536,8 +3536,9 @@ function toast(text, stay) {
   $("toast").textContent = text;
   $("toast").hidden = false;
   clearTimeout(toastTimer);
-  if (!stay) toastTimer = setTimeout(() => ($("toast").hidden = true), 7000);
+  if (!stay) toastTimer = setTimeout(() => ($("toast").hidden = true), Math.max(7000, text.length * 90));
 }
+$("toast").onclick = () => ($("toast").hidden = true);
 const STEPS = {
   choose: "Pick the bulb in the browser's list",
   link: "Connecting over Bluetooth",
@@ -3893,8 +3894,8 @@ function lost(b, lamp) {
   const planned = b.renewing;
   b.renewing = false;
   if (planned) log(`${b.name}: planned`);
-  else if (ranOut) toast(`${b.name} ended the connection. A bulb allows ${Math.round((b.ends - b.since) / MINUTE)} minutes at a time. Turn it off and on and it comes back.`, true);
-  else toast(`Lost ${b.name}. Trying to reconnect.`, true);
+  else if (ranOut) toast(`${b.name} ended the connection. A bulb allows ${Math.round((b.ends - b.since) / MINUTE)} minutes at a time. Turn it off and on and it comes back.`);
+  else toast(`Lost ${b.name}. Trying to reconnect.`);
   reconnect(b, planned);
 }
 
@@ -4521,7 +4522,7 @@ if (!remoteKey && (onIphone || !navigator.bluetooth)) {
     : "This link is incomplete. Press Phone remote on the PC and scan the code.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 7");
+log("Page opened, version 8");
 drawScenes();
 draw();
 

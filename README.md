@@ -41,6 +41,9 @@ The PC does the Bluetooth, so it has to stay awake, near the bulbs, with the pag
 only sends commands. They stay inside your Wi-Fi, and the codes never leave the PC. To keep the remote at hand, add
 the page to the phone's home screen. If the PC gets a new address from the router, scan the code again.
 
+If the phone can't open the link, Windows may be blocking it: open Windows Security > Firewall & network protection >
+Allow an app through firewall, and tick Windows PowerShell for both kinds of network.
+
 ## Why an iPhone can't do it alone
 
 Apple blocks apps from writing to Matter devices over Bluetooth, so no browser on an iPhone or iPad can control the
