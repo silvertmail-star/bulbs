@@ -197,7 +197,8 @@ dialog details { margin-top: 0; }
 <script type="module">
 // ---------- Bluetooth and Matter engine ----------
 // From https://github.com/Pronoob69/Claude-fixes (kajplats-bluetooth-remote).
-// One change: the service is named in full, because Bluefy refuses the number.
+// Three changes: the service is named in full, because Bluefy refuses the number; the page can set the
+// packet size; and sending into a closed connection fails instead of waiting forever.
 // It includes noble-curves and noble-hashes, MIT License, (c) 2022 Paul Miller (paulmillr.com).
 const { Lamp, parseCode, uint } = (() => {
 // node_modules/@noble/hashes/_u64.js
@@ -3152,7 +3153,7 @@ var Btp = class {
       this.open ? this.recv(b) : ok(b);
     };
     this.c2.addEventListener("characteristicvaluechanged", this.handler);
-    const mtu = small ? 23 : 247;
+    const mtu = small ? 23 : server.mtu ?? 247;
     await this.write(cat(Uint8Array.of(101, 108, 4, 0, 0, 0), le(mtu, 2), Uint8Array.of(6)));
     await this.c2.startNotifications();
     let r;
@@ -3224,6 +3225,7 @@ var Btp = class {
     }
   }
   send(msg) {
+    if (!this.open) return Promise.reject(new MatterError("closed", "connection closed"));
     let i = 0, first = true;
     return new Promise((res, rej) => {
       do {
@@ -3462,7 +3464,9 @@ return { Lamp, parseCode, uint: u };
 // ---------- the app ----------
 const $ = id => document.getElementById(id);
 
-const onApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const onIphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const onApple = onIphone || /Macintosh/.test(navigator.userAgent);
+const onPhone = onIphone || /Android|Mobile/.test(navigator.userAgent);
 
 // ---------- storage: everything stays in this browser ----------
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
@@ -3472,10 +3476,12 @@ let demo = false;
 const freshState = () => ({
   online: false, step: "", on: false, brightness: 80, mode: "white", hue: 28, sat: 85, kelvin: 2700,
   hasColor: true, hasWhite: true, minKelvin: 2200, maxKelvin: 6500, features: null,
-  lamp: null, device: null, pending: null, sending: false, leaving: false,
+  lamp: null, device: null, pending: null, sending: false, leaving: false, waiting: false, touched: 0, minutesLeft: null,
 });
-let bulbs = load("bulbs", []).map(b => ({ ...b, ...freshState() }));
-let scenes = load("scenes", []);
+// Saved data can be damaged or from an older version, so keep only what makes sense.
+const saved = key => { const list = load(key, []); return Array.isArray(list) ? list.filter(x => x && typeof x.id === "string") : []; };
+let bulbs = saved("bulbs").filter(b => /^\d{11}$|^\d{21}$/.test(b.code)).map(({ id, code, name, deviceId }) => ({ id, code, name: String(name || "Bulb"), deviceId, ...freshState() }));
+let scenes = saved("scenes").filter(s => s.states && typeof s.states === "object").map(s => ({ ...s, name: String(s.name || "Scene") }));
 let selected = new Set();
 const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name, deviceId }) => ({ id, code, name, deviceId })));
 const saveScenes = () => store("scenes", scenes);
@@ -3483,13 +3489,17 @@ const newId = () => Math.random().toString(36).slice(2, 10);
 
 // ---------- messages ----------
 const lines = [];
-function log(text) {
-  lines.push(`${new Date().toTimeString().slice(0, 8)}  ${text}`);
+function note(text) {
+  const now = new Date();
+  lines.push(`${now.toTimeString().slice(0, 8)}.${String(now.getMilliseconds()).padStart(3, "0")}  ${text}`);
   if (lines.length > 400) lines.shift();
   $("log").textContent = lines.join("\n");
 }
+const log = note;
 let toastTimer;
 function toast(text, stay) {
+  // An open window covers everything behind it, so the message moves inside.
+  (document.querySelector("dialog[open]") ?? document.body).append($("toast"));
   $("toast").textContent = text;
   $("toast").hidden = false;
   clearTimeout(toastTimer);
@@ -3508,10 +3518,14 @@ const PROBLEMS = {
   "wrong-code": "That code belongs to another bulb. Pick a different bulb in the list, or check the code.",
   "same-device": "That bulb is already connected. Pick the other one in the list.",
   known: "This bulb is already in the app. Select it and press Connect.",
+  btp: "The connection broke. Turn the bulb off and on, then try again.",
   busy: "The bulb is busy. Wait a minute, or turn it off and on, then try again.",
   "btp-timeout": "The bulb didn't answer. Turn it off and on, then try again.",
   timeout: "The bulb stopped answering. Turn it off and on, then try again.",
   closed: "The connection broke. Turn the bulb off and on, then try again.",
+  apple: "Apple doesn't let apps on this device control Matter bulbs over Bluetooth. Use Chrome or Edge on a Windows PC, or Chrome on Android.",
+  "no-bluetooth": "This browser has no Bluetooth. Use Chrome or Edge on a computer, or Chrome on Android.",
+  NetworkError: "Couldn't reach the bulb. Turn it off and on, stay within 2 metres, then try again.",
   NotFoundError: "No bulb was picked. If it wasn't in the list, turn it off and on and try again.",
   "no-pick": "No bulb was picked, or Bluetooth is off. Check that Bluetooth is on and allowed for this browser, then turn the bulb off and on and try again.",
   SecurityError: "The browser blocked Bluetooth. Allow it in the phone or browser settings, and open this page from an https address or start.bat.",
@@ -3524,19 +3538,25 @@ function toError(e, step) {
   try { raw = typeof e === "object" ? JSON.stringify(e) : String(e); } catch { raw = String(e); }
   return Object.assign(new Error(`the browser gave no reason (${raw}) at: ${step || "start"}`), { code: "unknown" });
 }
-const explain = e => PROBLEMS[e.code] ?? PROBLEMS[e.name] ?? (e.code === "step" ? `${e.message}. Turn the bulb off and on and try again. If it fails again, press Copy log and send the log.` : `Couldn't connect: ${e.message}`);
+const explain = e => PROBLEMS[e.code] ?? PROBLEMS[e.name] ?? (e.code === "step" ? `${e.message}. Turn the bulb off and on, then try again.` : `Couldn't connect: ${e.message}`);
 const fault = code => Object.assign(new Error(code), { code });
 
 // ---------- connecting ----------
 // The full form of 0xFFF6. Bluefy refuses the short number.
 const MATTER = "0000fff6-0000-1000-8000-00805f9b34fb";
+// Matter's rules for a bulb that isn't in a smart home: it listens for 15 minutes after it gets power,
+// and ends every connection 15 minutes after that connection began.
+const MINUTE = 60000;
+const LISTENS = 15 * MINUTE;
+const LASTS = 15 * MINUTE;
+
 async function chooseDevice() {
   const byService = { filters: [{ services: [MATTER] }], optionalServices: [MATTER] };
-  // Bluefy only opens services named in filters and ignores optionalServices, so there "show every device" means any name.
+  // Bluefy may only open services named in filters, so there "show every device" means any name.
   const anyName = { filters: [{ services: [MATTER] }, ...[..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"].map(namePrefix => ({ namePrefix }))], optionalServices: [MATTER] };
   const everything = { acceptAllDevices: true, optionalServices: [MATTER] };
   const usual = { filters: [{ services: [MATTER] }, ...["MATTER", "KAJPLATS", "LED"].map(namePrefix => ({ namePrefix }))], optionalServices: [MATTER] };
-  const ways = $("showall").checked ? (onApple ? [anyName, everything] : [everything]) : [usual, byService, everything];
+  const ways = $("showall").checked ? (onIphone ? [anyName, everything] : [everything]) : [usual, byService, everything];
   for (;;) {
     const started = Date.now();
     try { return await navigator.bluetooth.requestDevice(ways.shift()); } catch (e) {
@@ -3548,157 +3568,183 @@ async function chooseDevice() {
 }
 
 const pause = ms => new Promise(r => setTimeout(r, ms));
-
-// Smooths over differences between Web Bluetooth browsers, mainly Bluefy on iPhone,
-// and names the exact step when something fails.
-function tame(server, device) {
-  const name = device.name || "a device without a name";
-  async function attempt(what, ways, rounds = 1) {
-    let last;
-    for (let round = 0; round < rounds; round++) {
-      if (round) await pause(700);
-      for (const [label, way] of ways) {
-        try {
-          const result = await way();
-          if (result === null) throw new Error("empty answer");
-          log(`${what}: ok (${label})`);
-          return result;
-        } catch (e) {
-          last = e;
-          log(`${what}: ${label} failed: ${e?.name ?? ""} ${e?.message ?? String(e)}`);
-        }
-      }
-    }
-    throw Object.assign(new Error(`${what} failed on “${name}” (${last?.message ?? String(last)})`), { code: "step", cause: last });
-  }
-  const bytes = v => {
-    if (v instanceof DataView) return v;
-    if (v instanceof ArrayBuffer) return new DataView(v);
-    if (ArrayBuffer.isView(v)) return new DataView(v.buffer, v.byteOffset, v.byteLength);
-    return null;
-  };
-  let answers;
-  // Only after a failure: write down how this browser implements writing, for fixing it later.
-  function describe(c) {
-    try {
-      log(`Channel ${c.uuid}, allowed: ${Object.entries(c.properties ?? {}).map(([k, v]) => `${k}=${v}`).join(" ") || "unknown"}`);
-      for (let p = c; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) log(`Members: ${Object.getOwnPropertyNames(p).join(" ")}`);
-      for (const m of ["writeValueWithResponse", "writeValue"]) log(`${m} is: ${String(c[m]).slice(0, 1500)}`);
-    } catch (e) { log(`Couldn't describe the channel: ${e?.message}`); }
-  }
-  function tameCharacteristic(c) {
-    const handlers = new Map();
-    let chosenWay;
-    return {
-      async writeValueWithResponse(data) {
-        // Browsers disagree on which form of bytes they accept, so find one that works and stick to it.
-        const forms = {
-          bytes: () => new Uint8Array(data),
-          view: () => new DataView(new Uint8Array(data).buffer),
-          buffer: () => new Uint8Array(data).buffer,
-        };
-        if (chosenWay) return c[chosenWay[0]](forms[chosenWay[1]]());
-        const ways = [];
-        for (const method of ["writeValueWithResponse", "writeValue", "writeValueWithoutResponse"]) {
-          if (typeof c[method] !== "function") continue;
-          for (const form of Object.keys(forms)) {
-            ways.push([`${method} with ${form}`, async () => { await c[method](forms[form]()); chosenWay = [method, form]; return true; }]);
-          }
-        }
-        const listenFirst = ["listening first", async () => {
-          await answers?.startNotifications();
-          await pause(200);
-          const method = typeof c.writeValueWithResponse === "function" ? "writeValueWithResponse" : "writeValue";
-          await c[method](forms.bytes());
-          chosenWay = [method, "bytes"];
-          return true;
-        }];
-        try { await attempt("Sending the first message", [...ways, listenFirst]); } catch (e) { describe(c); throw e; }
-      },
-      startNotifications: () => attempt("Listening for answers", [["startNotifications", async () => { await c.startNotifications(); return true; }]], 3),
-      addEventListener(type, handler) {
-        const wrapped = e => {
-          const value = bytes(e?.target?.value) ?? bytes(c.value) ?? bytes(e?.detail?.value);
-          if (value) handler({ target: { value } });
-          else log("The bulb answered in a form this page can't read");
-        };
-        handlers.set(handler, wrapped);
-        c.addEventListener(type, wrapped);
-      },
-      removeEventListener(type, handler) { c.removeEventListener?.(type, handlers.get(handler)); },
-    };
-  }
-  return {
-    disconnect: () => server.disconnect ? server.disconnect() : device.gatt.disconnect(),
-    get connected() { return server.connected; },
-    async getPrimaryService() {
-      log(`Device name: ${name}`);
-      if (onApple) await pause(500); // iPhones need a moment to discover services
-      const service = await attempt("Finding the Matter service",
-        [MATTER, "fff6", "FFF6", MATTER.toUpperCase()].map(id => [id, () => server.getPrimaryService(id)]), 3);
-      return {
-        async getCharacteristic(id) {
-          const sending = id.endsWith("11");
-          const c = await attempt(sending ? "Finding the send channel" : "Finding the answer channel",
-            [["lower case", () => service.getCharacteristic(id)], ["upper case", () => service.getCharacteristic(id.toUpperCase())]], 2);
-          if (!sending) answers = c;
-          return tameCharacteristic(c);
-        },
-      };
-    },
-  };
-}
-
 function withTimeout(promise, ms) {
   let timer;
   return Promise.race([promise, new Promise((_, no) => (timer = setTimeout(() => no(fault("btp-timeout")), ms)))])
     .finally(() => clearTimeout(timer));
 }
 
-let connecting = false;
-// Must be called straight from a click: the browser only shows its Bluetooth list then.
-async function connect(b, onStep, device) {
-  const { pin } = parseCode(b.code);
-  if (!navigator.bluetooth) throw new Error("this browser has no Web Bluetooth. Use Chrome or Edge on a computer, Chrome on Android, or Bluefy on iPhone.");
-  if (connecting) throw fault("busy");
-  connecting = true;
-  const step = name => { b.step = STEPS[name]; log(`${b.name}: ${b.step}`); onStep?.(b.step); draw(); };
-  let lamp;
-  try {
-    step("choose");
-    device ??= await chooseDevice();
-    if (bulbs.some(x => x !== b && x.online && x.device === device)) throw fault("same-device");
-    step("link");
-    let server;
-    for (let attempt = 1; !server; attempt++) {
-      try { server = await withTimeout(device.gatt.connect(), 20000); } catch (e) {
-        log(`Attempt ${attempt}: ${toError(e, "link").message}`);
-        device.gatt.disconnect();
-        if (attempt === 3) throw e;
-        await new Promise(r => setTimeout(r, 700 * attempt));
+// Hands the engine a bulb's two Bluetooth channels with the browser differences smoothed over,
+// and names the step that fails.
+function channels(server, device) {
+  const name = device.name || "a device without a name";
+  const reason = e => [e?.name, e?.message].filter(Boolean).join(": ") || String(e);
+  async function steady(what, ways) {
+    let last;
+    for (let round = 0; round < 3; round++) {
+      if (round) await pause(700);
+      for (const way of ways) {
+        try {
+          const result = await way();
+          if (result === null) throw new Error("empty answer");
+          log(`${what}: ok`);
+          return result;
+        } catch (e) {
+          last = e;
+          log(`${what}: ${reason(e)}`);
+        }
       }
     }
+    throw Object.assign(new Error(`${what} failed on “${name}” (${reason(last)})`), { code: "step", cause: last });
+  }
+  let c1, c2, greeted = false;
+  function send(data) {
+    const own = new Uint8Array(data); // a copy, because Bluefy sends the whole buffer behind a view
+    return withTimeout(c1.writeValueWithResponse ? c1.writeValueWithResponse(own) : c1.writeValue(own), 15000);
+  }
+  // The bulb drops the connection if it gets the first message twice, so only repeat it after a refusal.
+  async function greet(data) {
+    try { return await send(data); } catch (e) {
+      log(`First message refused: ${reason(e)}`);
+      if (!onApple || server.connected === false) throw e;
+    }
+    // Bluefy has refused requests until a page listened to something. The bulb only counts listening that
+    // starts after the first message, so listen, stop, and then send.
+    try {
+      await c2.startNotifications();
+      await c2.stopNotifications();
+      await send(data);
+    } catch (e) {
+      log(`First message refused again: ${reason(e)}`);
+      throw fault(server.connected === false ? "closed" : "apple");
+    }
+  }
+  const handlers = new Map();
+  let heard;
+  const firstAnswer = new Promise(r => (heard = r));
+  const sender = { writeValueWithResponse: data => (greeted ? send(data) : ((greeted = true), greet(data))) };
+  const answers = {
+    // Bluefy may deliver answers while this promise still hangs, so the first answer counts too.
+    startNotifications: () => Promise.race([steady("Listening to the bulb", [() => c2.startNotifications()]), firstAnswer]),
+    addEventListener(type, handler) {
+      const wrapped = e => {
+        const v = e?.target?.value ?? c2.value ?? e?.detail?.value;
+        const value = v instanceof ArrayBuffer ? new DataView(v) : ArrayBuffer.isView(v) ? new DataView(v.buffer, v.byteOffset, v.byteLength) : null;
+        if (!value) return log("The bulb answered in a form this page can't read");
+        heard();
+        handler({ target: { value } });
+      };
+      handlers.set(handler, wrapped);
+      c2.addEventListener(type, wrapped);
+    },
+    removeEventListener(type, handler) { c2.removeEventListener?.(type, handlers.get(handler)); },
+  };
+  return {
+    mtu: onApple ? 0 : 247, // 0 lets the bulb decide, because Apple's packets are often smaller
+    disconnect: () => device.gatt.disconnect(),
+    async getPrimaryService() {
+      log(`Device name: ${name}`);
+      if (onIphone) await pause(500); // iPhones need a moment to discover services
+      const service = await steady("Finding the Matter service", (onIphone ? [MATTER, "FFF6"] : [MATTER]).map(id => () => server.getPrimaryService(id)));
+      const find = (what, id) => steady(what, (onIphone ? [id, id.toUpperCase()] : [id]).map(form => () => service.getCharacteristic(form)));
+      return {
+        async getCharacteristic(id) {
+          if (id.endsWith("11")) { c1 = await find("Finding the send channel", id); return sender; }
+          c2 = await find("Finding the answer channel", id);
+          return answers;
+        },
+      };
+    },
+  };
+}
+
+let job = null;     // the connection being made right now
+let asked = null;   // the one someone pressed a button for, so Cancel knows what to stop
+let gentle = false; // small packets, after a connection broke halfway
+
+// Without a device this must be called straight from a click: the browser only shows its Bluetooth list then.
+async function connect(b, { onStep, device, quiet = false } = {}) {
+  const log = quiet && b.misses > 3 ? () => {} : note; // a bulb that is off for hours would fill the log
+  const { pin } = parseCode(b.code);
+  if (!navigator.bluetooth) throw fault("no-bluetooth");
+  let halt, finish, lamp, phase = "";
+  // Rejects when someone presses Cancel or the radio link drops, whatever the code is waiting for.
+  const halted = new Promise((_, no) => (halt = no));
+  halted.catch(() => {});
+  const run = { quiet, stopped: false, done: new Promise(r => (finish = r)) };
+  run.stop = () => { run.stopped = true; halt(fault("stopped")); device?.gatt.disconnect(); };
+  const unlessHalted = promise => Promise.race([promise, halted]);
+  const step = name => {
+    if (run.stopped) throw fault("stopped");
+    phase = name;
+    b.step = STEPS[name];
+    log(`${b.name}: ${b.step}`);
+    onStep?.(b.step);
+    draw();
+  };
+  if (!quiet) asked = run;
+  try {
+    if (!device) {
+      step("choose");
+      device = await unlessHalted(chooseDevice());
+    }
+    if (bulbs.some(x => x !== b && x.online && x.device === device)) throw fault("same-device");
+    // One bulb at a time. Someone pressing a button goes before a reconnection in the background.
+    while (job) {
+      if (quiet) throw fault("busy");
+      if (job.quiet) job.stop();
+      await unlessHalted(job.done);
+    }
+    job = run;
+    step("link");
+    const server = await unlessHalted(link(device, run, log));
     lamp = new Lamp({ log, onClose: () => lost(b, lamp) });
     // addEventListener rather than an on… property, because iPhone browsers like Bluefy may only support this form.
-    device.addEventListener?.("gattserverdisconnected", () => { log(`${b.name}: Bluetooth disconnected`); lamp.btp?.close(); lost(b, lamp); }, { once: true });
-    await lamp.connect(tame(server, device), pin, { small: $("small").checked, step });
-    await lamp.arm(180).catch(e => log(`Fail-safe: ${e.message}`));
-    lamp.keepAlive();
-    await readBulb(b, lamp);
-    if (!lamp.btp?.open) throw fault("timeout");
-    Object.assign(b, { lamp, device, online: true, leaving: false, since: Date.now(), deviceId: device.id });
+    device.addEventListener?.("gattserverdisconnected", () => {
+      log(`${b.name}: Bluetooth disconnected`);
+      halt(fault("closed"));
+      lamp.btp?.close();
+      lost(b, lamp);
+    }, { once: true });
+    const small = $("small").checked || gentle;
+    await unlessHalted(lamp.connect(channels(server, device), pin, { small, step }));
+    await unlessHalted(lamp.arm(patience()));
+    await unlessHalted(readBulb(b, lamp));
+    if (!lamp.btp?.open) throw fault("closed");
+    if (quiet && (b.leaving || !bulbs.includes(b))) throw fault("stopped");
+    if (small) store("small", ($("small").checked = true));
+    gentle = false;
+    Object.assign(b, { lamp, device, online: true, leaving: false, waiting: false, since: Date.now(), deviceId: device.id });
+    hold(b, lamp);
     if (bulbs.includes(b)) saveBulbs();
     log(`${b.name}: connected`);
-  } catch (reason) {
-    const e = toError(reason, b.step);
-    log(`${b.name}: failed [${e.code ?? e.name}] ${e.message}`);
+  } catch (raw) {
+    let e = toError(raw, b.step);
+    const halfway = ["btp", "pase", "ready"].includes(phase);
+    if (halfway && e.name === "NetworkError") e = Object.assign(fault("closed"), { message: e.message });
+    log(`${b.name}: ${e.code === "stopped" ? "stopped" : `failed [${e.code ?? e.name}] ${e.message}`}`);
+    // Packets that are too big for this phone or PC look like a connection that breaks halfway.
+    if (halfway && ["btp-timeout", "timeout", "closed", "btp"].includes(e.code)) gentle = !gentle;
     if (lamp) await lamp.bye().catch(() => {});
-    else if (device) device.gatt.disconnect();
+    else if (!bulbs.some(x => x.online && x.device === device)) device?.gatt.disconnect();
     throw e;
   } finally {
-    connecting = false;
+    if (job === run) job = null;
+    if (asked === run) asked = null;
+    finish();
     b.step = "";
     draw();
+  }
+}
+
+async function link(device, run, log) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await withTimeout(device.gatt.connect(), 20000); } catch (e) {
+      log(`Attempt ${attempt}: ${toError(e, "link").message}`);
+      device.gatt.disconnect();
+      if (run.quiet || run.stopped || attempt === 3) throw e;
+      await pause(700 * attempt);
+    }
   }
 }
 
@@ -3706,15 +3752,22 @@ async function readBulb(b, lamp) {
   const get = async (name, ...where) => {
     try {
       const value = await lamp.read(...where);
-      log(`${name}: ${value}`);
+      log(`${name}: ${typeof value === "object" ? JSON.stringify(value) : value}`);
       return value;
     } catch (e) {
       log(`${name}: ${e.message}`);
       if (e.code !== "im") throw e; // "im" means the bulb just doesn't have this value
     }
   };
-  b.product = (await get("Product", 0, 40, 3)) ?? "";
-  await get("Firmware", 0, 40, 10);
+  if (!b.product) {
+    b.product = (await get("Product", 0, 40, 3)) || "unknown";
+    await get("Firmware", 0, 40, 10);
+  }
+  // How long this can last. The bulb knows when it got power and what its own limit is.
+  const limits = await get("Connection limit", 0, 48, 1);
+  const uptime = await get("Seconds since power-on", 0, 51, 2);
+  b.ends = Date.now() + (Number(limits?.[1]) * 1000 || LASTS);
+  b.listensUntil = uptime == null ? 0 : Date.now() + LISTENS - Number(uptime) * 1000;
   const on = await get("On", 1, 6, 0);
   const level = await get("Level", 1, 8, 0);
   const features = await get("Colour features", 1, 768, 0xfffc);
@@ -3748,46 +3801,82 @@ async function readBulb(b, lamp) {
   }
 }
 
-function lost(b, lamp) {
-  if (!lamp || b.lamp !== lamp || !b.online) return;
-  b.online = false;
-  b.pending = null;
-  b.lamp = null;
-  draw();
-  if (!b.leaving) reconnect(b);
+// A bulb hangs up when it hears nothing for this long, and can't be found again until then. So keep it short
+// while the page is in view, and longer in the background, where browsers slow pages down.
+const patience = () => (document.visibilityState === "visible" ? 40 : 150);
+function hold(b, lamp) {
+  b.extend = () => lamp.arm(patience()).catch(e => hangUpIfSilent(b, lamp, e));
+  // The engine clears `keep` when the connection ends.
+  lamp.keep = setInterval(() => { b.extend(); watchClock(b); }, 12000);
+}
+document.addEventListener("visibilitychange", () => { for (const b of bulbs) if (b.online) b.extend?.(); });
+function hangUpIfSilent(b, lamp, e) {
+  log(`${b.name}: ${e.message}`);
+  if (e.code === "timeout") lamp.btp?.close(e);
 }
 
-// The bulb may still be listening, so try the same device again before giving up.
-async function reconnect(b) {
-  toast(`Lost ${b.name}. Trying to reconnect.`, true);
-  for (const wait of [1500, 5000, 10000]) {
-    b.step = "Reconnecting";
-    draw();
-    await new Promise(r => setTimeout(r, wait));
-    while (connecting) await new Promise(r => setTimeout(r, 500));
-    if (b.online || b.leaving || !bulbs.includes(b)) return;
-    try {
-      await connect(b, null, b.device);
-      toast(`${b.name} is back`);
-      return;
-    } catch { /* logged in connect() */ }
+function watchClock(b) {
+  if (!b.online) return;
+  const now = Date.now();
+  // Shortly before the bulb stops listening, start over: that gives another 15 minutes.
+  const closing = b.listensUntil - now;
+  if (closing > 15000 && closing < 90000 && now - b.since > 5 * MINUTE && now - b.touched > 5000) {
+    log(`${b.name}: starting a fresh connection while the bulb still listens`);
+    b.renewing = true;
+    return b.lamp.bye();
   }
-  toast(`${b.name} is out of reach. Turn it off and on, then press Connect.`);
+  const left = b.ends - now;
+  b.minutesLeft = left < 3 * MINUTE && closing < 15000 ? Math.max(1, Math.round(left / MINUTE)) : null;
+  draw();
+}
+
+function lost(b, lamp) {
+  if (!lamp || b.lamp !== lamp || !b.online) return;
+  const lasted = Math.round((Date.now() - b.since) / 1000);
+  log(`${b.name}: the connection lasted ${Math.floor(lasted / 60)} min ${lasted % 60} s`);
+  const ranOut = Date.now() > b.ends - 30000;
+  Object.assign(b, { online: false, lamp: null, pending: null, minutesLeft: null });
+  b.device.gatt.disconnect(); // some browsers keep a dead link open otherwise
+  if (b.leaving) return draw();
+  const planned = b.renewing;
+  b.renewing = false;
+  if (planned) log(`${b.name}: planned`);
+  else if (ranOut) toast(`${b.name} ended the connection. Bulbs do that after 15 minutes. Turn it off and on and it comes back.`, true);
+  else toast(`Lost ${b.name}. Trying to reconnect.`, true);
+  reconnect(b, planned);
+}
+
+// Keeps trying for as long as the page is open, so a bulb comes back by itself after its switch is flipped.
+async function reconnect(b, planned) {
+  const loop = (b.loop = {});
+  const wanted = () => b.loop === loop && !b.online && !b.leaving && bulbs.includes(b);
+  b.waiting = true;
+  b.misses = 0;
+  draw();
+  for (let n = 0; ; n++) {
+    await pause([planned ? 300 : 1500, 3000, 5000, 8000][n] ?? 12000);
+    while (wanted() && (job || asked || (onPhone && document.visibilityState !== "visible"))) await pause(400);
+    if (!wanted()) return;
+    try {
+      await connect(b, { device: b.device, quiet: true });
+      if (!planned || n) toast(`${b.name} is back`);
+      return;
+    } catch { b.misses++; }
+    if (n === 5 && wanted()) toast(`${b.name} is out of reach. Turn it off and on and it comes back.`);
+  }
 }
 
 async function disconnect(b) {
-  b.leaving = true;
   const { lamp } = b;
-  b.online = false;
-  b.lamp = null;
-  b.pending = null;
+  Object.assign(b, { leaving: true, waiting: false, online: false, lamp: null, pending: null, minutesLeft: null });
+  if (job?.quiet && b.step) job.stop();
   draw();
   await lamp?.bye().catch(() => {});
 }
 
 // ---------- commands ----------
-// Dragging makes many changes. Only the newest value of each setting is kept
-// while the previous command is still on its way.
+// Dragging makes many changes. Only the newest value of each setting is kept while the previous
+// command is still on its way, and a bulb gets at most about 14 rounds of commands a second.
 function send(b, change) {
   b.pending = { ...b.pending, ...change };
   if (change.kelvin !== undefined) { delete b.pending.hue; delete b.pending.sat; }
@@ -3798,7 +3887,7 @@ async function drain(b) {
   b.sending = true;
   while (b.pending && b.lamp) {
     const { on, brightness, hue, sat, kelvin } = b.pending;
-    const { lamp } = b;
+    const { lamp } = b, started = Date.now();
     b.pending = null;
     try {
       // The bulb must be on before it accepts a colour.
@@ -3813,16 +3902,17 @@ async function drain(b) {
         }
       }
     } catch (e) {
-      log(`${b.name}: ${e.message}`);
+      hangUpIfSilent(b, lamp, e);
       if (e.code === "im") toast(`${b.name} refused the command (${e.message})`);
-      else if (e.code === "timeout") toast(`${b.name} didn't answer`);
     }
+    await pause(Math.max(0, 70 - (Date.now() - started)));
   }
   b.sending = false;
 }
 function apply(b, values) {
   const turnOn = values.on === undefined && !b.on;
   Object.assign(b, values);
+  b.touched = Date.now();
   if (values.kelvin !== undefined) b.mode = "white";
   if (values.hue !== undefined) b.mode = "color";
   if (turnOn) b.on = true;
@@ -3862,7 +3952,7 @@ function glow(b) {
 // ---------- phones: a locked screen drops Bluetooth, so keep it on while connected ----------
 let wake = null, waking = false;
 async function keepAwake() {
-  const want = !demo && document.visibilityState === "visible" && bulbs.some(b => b.online);
+  const want = onPhone && !demo && document.visibilityState === "visible" && bulbs.some(b => b.online);
   if (!want) { wake?.release().catch(() => {}); wake = null; return; }
   if (wake || waking || !navigator.wakeLock) return;
   waking = true;
@@ -3903,7 +3993,8 @@ function draw() {
     el.style.setProperty("--glow", lit ? glow(b) : "#2b2b2b");
     el.style.setProperty("--power", lit ? 0.22 + 0.78 * (b.brightness / 100) : 0);
     el.querySelector("b").textContent = b.name;
-    el.querySelector(".tag span").textContent = b.step ? "Connecting" : !b.online ? "Not connected" : b.on ? `${b.brightness}%` : "Off";
+    el.querySelector(".tag span").textContent = b.waiting ? "Waiting" : b.step ? "Connecting" : !b.online ? "Not connected"
+      : b.minutesLeft ? `${b.minutesLeft} min left` : b.on ? `${b.brightness}%` : "Off";
   });
   if (bulbs.length) drawControls();
   keepAwake();
@@ -3919,14 +4010,16 @@ function drawControls() {
   $("edit").hidden = !single;
   const power = $("power"), lit = list.some(x => x.online && x.on);
   power.className = online ? "switch" : "btn main";
-  power.textContent = online ? (lit ? "On" : "Off") : b.step ? "Connecting…" : "Connect";
+  const trying = b.step && !b.waiting;
+  power.textContent = online ? (lit ? "On" : "Off") : trying ? "Connecting…" : "Connect";
   if (online) {
     power.setAttribute("role", "switch");
     power.setAttribute("aria-checked", lit);
     power.setAttribute("aria-label", "Light");
   } else for (const name of ["role", "aria-checked", "aria-label"]) power.removeAttribute(name);
-  $("power").disabled = !online && (!single || connecting || !!b.step);
-  $("note").textContent = online ? "" : !single ? "Select one bulb to connect it." : b.step ? b.step
+  $("power").disabled = !online && (!single || !!asked);
+  $("note").textContent = online ? "" : !single ? "Select one bulb to connect it." : trying ? b.step
+    : b.waiting ? `Waiting for ${b.name}. Turn it off and on at the wall and it comes back by itself.`
     : `Turn ${b.name} off and on at the wall, then press Connect.`;
   $("note").hidden = online;
   $("panel").inert = !online;
@@ -4006,7 +4099,7 @@ $("power").onclick = async () => {
   if (list.some(b => b.online)) return change({ on: !list.some(b => b.online && b.on) });
   const [b] = list;
   try {
-    await connect(b, text => toast(text, true));
+    await connect(b, { onStep: text => toast(text, true) });
     toast(`${b.name} connected`);
   } catch (e) { toast(explain(e)); }
 };
@@ -4042,7 +4135,7 @@ $("savescene").onsubmit = e => {
 };
 
 // ---------- adding and editing ----------
-for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => { asked?.stop(); b.closest("dialog").close(); };
 $("add").onclick = () => { $("copylog2").hidden = true; $("pairerror").hidden = true; $("pairbox").showModal(); $("code").focus(); };
 $("pairform").onsubmit = async e => {
   e.preventDefault();
@@ -4056,26 +4149,28 @@ $("pairform").onsubmit = async e => {
   const b = { id: newId(), code: digits, name: $("newname").value.trim() || `Bulb ${bulbs.length + 1}`, ...freshState() };
   $("pairgo").disabled = true;
   try {
-    await connect(b, text => ($("pairgo").textContent = text));
+    await connect(b, { onStep: text => ($("pairgo").textContent = text) });
     bulbs.push(b);
     selected = new Set([b.id]);
     saveBulbs();
     $("code").value = $("newname").value = "";
     $("pairbox").close();
     toast(`${b.name} added`);
-  } catch (err) { fail(err); }
+  } catch (err) { if (err.code !== "stopped") fail(err); }
   $("pairgo").disabled = false;
   $("pairgo").textContent = "Find bulb";
   draw();
 };
 // A closed window mid-connection would hide what is happening.
-$("pairbox").oncancel = e => { if (connecting) e.preventDefault(); };
+$("pairbox").oncancel = e => { if (asked) e.preventDefault(); };
 
 let editing;
 $("edit").onclick = () => {
   [editing] = chosen();
   $("name").value = editing.name;
-  $("blink").hidden = $("drop").hidden = !editing.online;
+  $("blink").hidden = !editing.online;
+  $("drop").hidden = !editing.online && !editing.waiting;
+  $("drop").textContent = editing.online ? "Disconnect" : "Stop waiting";
   $("editbox").showModal();
 };
 $("editform").onsubmit = e => {
@@ -4085,7 +4180,10 @@ $("editform").onsubmit = e => {
   $("editbox").close();
   draw();
 };
-$("blink").onclick = () => editing.lamp?.invoke(1, 3, 0, { 0: uint(5) }).catch(e => toast(`${editing.name} can't blink (${e.message})`));
+$("blink").onclick = () => {
+  const { lamp } = editing, b = editing;
+  lamp?.invoke(1, 3, 0, { 0: uint(5) }).catch(e => { hangUpIfSilent(b, lamp, e); toast(`${b.name} can't blink (${e.message})`); });
+};
 $("drop").onclick = () => { $("editbox").close(); disconnect(editing); };
 $("remove").onclick = () => {
   if (!confirm(`Remove ${editing.name} and forget its code?`)) return;
@@ -4141,16 +4239,15 @@ $("trydemo").onclick = () => {
 };
 
 // ---------- start ----------
-if (!navigator.bluetooth) {
+if (onIphone || !navigator.bluetooth) {
   $("unsupported").hidden = false;
-  const apple = onApple;
-  $("unsupported").textContent = apple
-    ? "Safari and Chrome on iPhone can't use Bluetooth. Install the free Bluefy browser from the App Store and open this address in it."
+  $("unsupported").textContent = onIphone
+    ? "Apple doesn't let iPhones and iPads control these bulbs over Bluetooth, in any browser. Open this page in Chrome or Edge on a Windows PC, or in Chrome on Android."
     : isSecureContext ? "This browser can't use Bluetooth. Open the page in Chrome or Edge on a computer, or in Chrome on Android."
     : "Bluetooth needs a secure address. Open this page with start.bat or from an https address.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 5");
+log("Page opened, version 6");
 drawScenes();
 draw();
 
@@ -4161,8 +4258,8 @@ async function resume() {
   log(`Browser remembers ${known.length} device(s)`);
   for (const b of [...bulbs]) {
     const device = b.deviceId && known.find(d => d.id === b.deviceId);
-    if (!device || demo || b.online || connecting) continue;
-    try { await connect(b, null, device); toast(`${b.name} is back`); } catch { /* logged; the Connect button still works */ }
+    if (!device || demo || b.online || asked) continue;
+    try { await connect(b, { device, quiet: true }); toast(`${b.name} is back`); } catch { /* logged; the Connect button still works */ }
   }
 }
 resume().catch(e => log(`Can't look up earlier bulbs: ${e.message}`));
