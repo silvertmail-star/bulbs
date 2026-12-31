@@ -3577,15 +3577,43 @@ function tame(server, device) {
     if (ArrayBuffer.isView(v)) return new DataView(v.buffer, v.byteOffset, v.byteLength);
     return null;
   };
+  let answers;
+  // Only after a failure: write down how this browser implements writing, for fixing it later.
+  function describe(c) {
+    try {
+      log(`Channel ${c.uuid}, allowed: ${Object.entries(c.properties ?? {}).map(([k, v]) => `${k}=${v}`).join(" ") || "unknown"}`);
+      for (let p = c; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) log(`Members: ${Object.getOwnPropertyNames(p).join(" ")}`);
+      for (const m of ["writeValueWithResponse", "writeValue"]) log(`${m} is: ${String(c[m]).slice(0, 1500)}`);
+    } catch (e) { log(`Couldn't describe the channel: ${e?.message}`); }
+  }
   function tameCharacteristic(c) {
     const handlers = new Map();
-    let method;
+    let chosenWay;
     return {
       async writeValueWithResponse(data) {
-        const fresh = () => new Uint8Array(data).buffer; // a clean copy, not a view into a bigger buffer
-        if (method) return c[method](fresh());
-        const ways = ["writeValueWithResponse", "writeValue"].filter(m => typeof c[m] === "function");
-        await attempt("Sending the first message", ways.map(m => [m, async () => { await c[m](fresh()); method = m; return true; }]));
+        // Browsers disagree on which form of bytes they accept, so find one that works and stick to it.
+        const forms = {
+          bytes: () => new Uint8Array(data),
+          view: () => new DataView(new Uint8Array(data).buffer),
+          buffer: () => new Uint8Array(data).buffer,
+        };
+        if (chosenWay) return c[chosenWay[0]](forms[chosenWay[1]]());
+        const ways = [];
+        for (const method of ["writeValueWithResponse", "writeValue", "writeValueWithoutResponse"]) {
+          if (typeof c[method] !== "function") continue;
+          for (const form of Object.keys(forms)) {
+            ways.push([`${method} with ${form}`, async () => { await c[method](forms[form]()); chosenWay = [method, form]; return true; }]);
+          }
+        }
+        const listenFirst = ["listening first", async () => {
+          await answers?.startNotifications();
+          await pause(200);
+          const method = typeof c.writeValueWithResponse === "function" ? "writeValueWithResponse" : "writeValue";
+          await c[method](forms.bytes());
+          chosenWay = [method, "bytes"];
+          return true;
+        }];
+        try { await attempt("Sending the first message", [...ways, listenFirst]); } catch (e) { describe(c); throw e; }
       },
       startNotifications: () => attempt("Listening for answers", [["startNotifications", async () => { await c.startNotifications(); return true; }]], 3),
       addEventListener(type, handler) {
@@ -3609,8 +3637,13 @@ function tame(server, device) {
       const service = await attempt("Finding the Matter service",
         [MATTER, "fff6", "FFF6", MATTER.toUpperCase()].map(id => [id, () => server.getPrimaryService(id)]), 3);
       return {
-        getCharacteristic: async id => tameCharacteristic(await attempt(id.endsWith("11") ? "Finding the send channel" : "Finding the answer channel",
-          [id, id.toUpperCase()].map(form => [form === id ? "lower case" : "upper case", () => service.getCharacteristic(form)]), 2)),
+        async getCharacteristic(id) {
+          const sending = id.endsWith("11");
+          const c = await attempt(sending ? "Finding the send channel" : "Finding the answer channel",
+            [["lower case", () => service.getCharacteristic(id)], ["upper case", () => service.getCharacteristic(id.toUpperCase())]], 2);
+          if (!sending) answers = c;
+          return tameCharacteristic(c);
+        },
       };
     },
   };
@@ -4117,7 +4150,7 @@ if (!navigator.bluetooth) {
     : "Bluetooth needs a secure address. Open this page with start.bat or from an https address.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 4");
+log("Page opened, version 5");
 drawScenes();
 draw();
 
