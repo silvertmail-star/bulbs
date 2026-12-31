@@ -4,7 +4,9 @@ Controls IKEA KAJPLATS bulbs over Bluetooth. No hub, no account, nothing to inst
 
 There are two ways to use it:
 
-- **Website:** open https://silvertmail-star.github.io/bulbs/ in Chrome or Edge on a Windows PC, or in Chrome on Android.
+- **Website:** open https://silvertmail-star.github.io/bulbs/ in Chrome or Edge on a Windows PC, or in Chrome on an
+  Android phone or tablet. Android 6 is the oldest that works. Android 11 and older only find bulbs while Location is
+  switched on.
 - **PC version:** double-click `start.bat` in this folder and keep the small black window open. It does the same, and
   it can also turn a phone into a remote. For a desktop icon, double-click `add-shortcut.bat` once and leave the
   folder where it is.
@@ -20,16 +22,21 @@ If a bulb was already added to a smart home app, turn it off and on 6 times firs
 
 ## How long a connection lasts
 
-This uses the channel a Matter bulb opens for its first setup, and Matter limits that channel:
+As long as three things stay true: the bulb has power, this page stays open, and the PC, phone or tablet stays awake
+and near the bulb. So leave the wall switch on and turn the light off in the app.
 
-- A bulb listens for about 15 minutes after it gets power, some models for about 5.
-- It ends every connection after 15 minutes. The page starts a fresh one just before the bulb stops listening, so
-  one flip of the switch gives up to about 29 minutes. The light keeps the colour and brightness you chose.
-- After that, flip the switch. If the page is still open, the bulb comes back by itself.
-- If the connection breaks while the bulb still has power, the bulb can be found again after up to 40 seconds.
+- **A bulb only accepts a new connection in the first 15 minutes after it gets power,** some models for about 5. After
+  a power cut, a reload of the page or a lost connection, turn it off and on at the wall, press **Connect** and pick it
+  in the browser's list. The list shows only that bulb.
+- The page can't pick the bulb by itself then, because a bulb gets a new Bluetooth address when it gets power.
+- A connection that breaks within those first 15 minutes comes back by itself within about a minute.
+- By Matter's rules a bulb may end every connection after 15 minutes. KAJPLATS bulbs (Matter 1.4) have stayed
+  connected for an hour. If a bulb does hang up, the page remembers that, shows the minutes left from then on, and
+  starts a fresh connection in time.
 
-After reloading the page, each bulb has to be picked in the browser's list again. Names, codes and scenes are
-remembered. Only one device can be connected to a bulb at a time.
+On a phone or tablet the screen stays on while bulbs are connected, because a sleeping screen can end the connection.
+
+Names, codes and scenes are remembered. Only one device can be connected to a bulb at a time.
 
 ## A phone as the remote, iPhones too
 
@@ -38,8 +45,9 @@ remembered. Only one device can be connected to a bulb at a time.
 3. Scan the code with the phone's camera. The phone has to be on the same Wi-Fi as the PC.
 
 The PC does the Bluetooth, so it has to stay awake, near the bulbs, with the page and the black window open. The phone
-only sends commands. They stay inside your Wi-Fi, and the codes never leave the PC. To keep the remote at hand, add
-the page to the phone's home screen. If the PC gets a new address from the router, scan the code again.
+only sends commands. They stay inside your Wi-Fi, and the codes never leave the PC. After a flip of the wall switch, the
+bulbs have to be connected on the PC again. To keep the remote at hand, add the page to the phone's home screen. If the
+PC gets a new address from the router, scan the code again.
 
 If the phone can't open the link, Windows may be blocking it: open Windows Security > Firewall & network protection >
 Allow an app through firewall, and tick Windows PowerShell for both kinds of network.

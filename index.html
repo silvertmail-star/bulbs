@@ -58,7 +58,10 @@ h2 { font-size: 22px; line-height: 1.2; margin-right: auto; overflow-wrap: anywh
 .switch::before { content: ""; position: absolute; top: 5px; left: 5px; width: 34px; height: 34px; border-radius: 17px; background: linear-gradient(145deg, #fff, #cfcbc6); box-shadow: 2px 3px 8px #000a; transition: left .18s; }
 .switch[aria-checked=true] { background: var(--fire); box-shadow: none; color: #1a0d00; text-align: left; }
 .switch[aria-checked=true]::before { left: 45px; }
-#note { margin: -8px 0 20px; color: var(--soft); }
+#note { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin: -8px 0 22px; }
+#note p { flex: 1 1 200px; margin: 0; color: var(--soft); }
+#note.short p { flex-basis: 130px; }
+#join { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .panel { display: grid; grid-template-columns: 220px 1fr; gap: 36px; align-items: center; }
 .wheel { position: relative; width: 100%; max-width: 220px; aspect-ratio: 1; margin: auto; border-radius: 50%; border: 10px solid #1c1c1c; box-shadow: var(--raise); touch-action: none; cursor: crosshair; background: radial-gradient(closest-side, #fff, transparent) padding-box, conic-gradient(from 90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00) padding-box; }
 .dot { position: absolute; width: 30px; height: 30px; margin: -15px; border-radius: 50%; border: 4px solid #fff; box-shadow: 0 2px 8px #0009; pointer-events: none; }
@@ -135,7 +138,7 @@ dialog a { color: var(--orange); }
     <button class="btn plain" id="edit">Edit</button>
     <button class="btn main" id="power"></button>
   </div>
-  <p id="note" hidden></p>
+  <div id="note" hidden><p id="notetext"></p><button class="btn" id="join"></button></div>
   <div class="panel" id="panel">
     <div id="colorbox">
       <div class="wheel" id="wheel" role="slider" tabindex="0" aria-label="Colour" aria-valuemin="0" aria-valuemax="359"><div class="dot" id="dot"></div></div>
@@ -208,7 +211,7 @@ dialog a { color: var(--orange); }
     </ol>
     <div id="phonecode"></div>
     <p id="phonelink"></p>
-    <p>This PC does the Bluetooth, so keep this page and the black window open.</p>
+    <p>This PC does the Bluetooth, so keep this page and the black window open. After a flip of the wall switch, connect the bulbs here again.</p>
     <div class="end"><button type="button" class="btn" id="phoneoff">Turn off</button><button type="button" class="btn main" data-close>Done</button></div>
   </div>
   <div id="phoneget">
@@ -3496,7 +3499,8 @@ const $ = id => document.getElementById(id);
 
 const onIphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const onApple = onIphone || /Macintosh/.test(navigator.userAgent);
-const onPhone = onIphone || /Android|Mobile/.test(navigator.userAgent);
+// Big Android tablets introduce themselves as computers, but a finger as the main pointer gives them away.
+const onPhone = onIphone || /Android|Mobile/.test(navigator.userAgent) || matchMedia("(pointer: coarse)").matches;
 
 // On a phone that is a remote for the PC, the address holds the key the PC gave it.
 const remoteKey = /^\?k=([a-z0-9]{8,40})$/.exec(location.search)?.[1];
@@ -3509,14 +3513,14 @@ let demo = false;
 const freshState = () => ({
   online: false, step: "", on: false, brightness: 80, mode: "white", hue: 28, sat: 85, kelvin: 2700,
   hasColor: true, hasWhite: true, minKelvin: 2200, maxKelvin: 6500, features: null,
-  lamp: null, device: null, pending: null, sending: false, leaving: false, waiting: false, touched: 0, minutesLeft: null,
+  lamp: null, device: null, pending: null, sending: false, leaving: false, waiting: false, loop: null, unlisted: false, touched: 0, minutesLeft: null,
 });
 // Saved data can be damaged or from an older version, so keep only what makes sense.
 const saved = key => { const list = load(key, []); return Array.isArray(list) ? list.filter(x => x && typeof x.id === "string") : []; };
-let bulbs = remoteKey ? [] : saved("bulbs").filter(b => /^\d{11}$|^\d{21}$/.test(b.code)).map(({ id, code, name, deviceId }) => ({ id, code, name: String(name || "Bulb"), deviceId, ...freshState() }));
+let bulbs = remoteKey ? [] : saved("bulbs").filter(b => /^\d{11}$|^\d{21}$/.test(b.code)).map(({ id, code, name, deviceId, label, strict, patient }) => ({ id, code, name: String(name || "Bulb"), deviceId, label: typeof label === "string" ? label : "", strict: strict === true, patient: patient === true, ...freshState() }));
 let scenes = remoteKey ? [] : saved("scenes").filter(s => s.states && typeof s.states === "object").map(s => ({ ...s, name: String(s.name || "Scene") }));
-let selected = new Set();
-const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name, deviceId }) => ({ id, code, name, deviceId })));
+let selected = new Set(bulbs.map(b => b.id));
+const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name, deviceId, label, strict, patient }) => ({ id, code, name, deviceId, label, strict, patient })));
 const saveScenes = () => store("scenes", scenes);
 const newId = () => Math.random().toString(36).slice(2, 10);
 
@@ -3561,6 +3565,7 @@ const PROBLEMS = {
   "no-bluetooth": "This browser has no Bluetooth. Use Chrome or Edge on a computer, or Chrome on Android.",
   NetworkError: "Couldn't reach the bulb. Turn it off and on, stay within 2 metres, then try again.",
   NotFoundError: "No bulb was picked. If it wasn't in the list, turn it off and on and try again.",
+  unlisted: "No bulb was picked. If it wasn't in the list, turn it off and on at the wall. The next list shows every bulb.",
   "no-pick": "No bulb was picked, or Bluetooth is off. Check that Bluetooth is on and allowed for this browser, then turn the bulb off and on and try again.",
   SecurityError: "The browser blocked Bluetooth. Allow it in the phone or browser settings, and open this page from an https address or start.bat.",
 };
@@ -3578,13 +3583,24 @@ const fault = code => Object.assign(new Error(code), { code });
 // ---------- connecting ----------
 // The full form of 0xFFF6. Bluefy refuses the short number.
 const MATTER = "0000fff6-0000-1000-8000-00805f9b34fb";
-// Matter's rules for a bulb that isn't in a smart home: it listens for 15 minutes after it gets power,
-// and ends every connection 15 minutes after that connection began.
+// Matter's rules for a bulb that isn't in a smart home: it can be found for 15 minutes after it gets power, and it
+// ends every connection 15 minutes after that connection began. But up to Matter 1.4 a bulb stops watching that
+// second limit once the first one has passed, so its connection just goes on. The page learns how each bulb behaves:
+// a `strict` one hangs up at its limit, and a `patient` one can still be found long after it got power.
 const MINUTE = 60000;
 const LISTENS = 15 * MINUTE;
 const LASTS = 15 * MINUTE;
 
-async function chooseDevice() {
+async function chooseDevice(b) {
+  // A bulb that was connected before is known by name, so the list shows only that one.
+  if (b.label && !b.unlisted && !onIphone && !$("showall").checked) {
+    try { return await navigator.bluetooth.requestDevice({ filters: [{ name: b.label }], optionalServices: [MATTER] }); } catch (e) {
+      log(`Bulb list with only “${b.label}”: ${e?.name ?? ""} ${e?.message ?? String(e)}`);
+      if (e?.name !== "NotFoundError") throw e;
+      b.unlisted = true;
+      throw fault("unlisted");
+    }
+  }
   const byService = { filters: [{ services: [MATTER] }], optionalServices: [MATTER] };
   // Bluefy may only open services named in filters, so there "show every device" means any name.
   const anyName = { filters: [{ services: [MATTER] }, ...[..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"].map(namePrefix => ({ namePrefix }))], optionalServices: [MATTER] };
@@ -3718,7 +3734,7 @@ async function connect(b, { onStep, device, quiet = false } = {}) {
   // Rejects when someone presses Cancel or the radio link drops, whatever the code is waiting for.
   const halted = new Promise((_, no) => (halt = no));
   halted.catch(() => {});
-  const run = { quiet, stopped: false, done: new Promise(r => (finish = r)) };
+  const run = { bulb: b, quiet, stopped: false, done: new Promise(r => (finish = r)) };
   run.stop = () => { run.stopped = true; halt(fault("stopped")); device?.gatt.disconnect(); };
   const unlessHalted = promise => Promise.race([promise, halted]);
   const step = name => {
@@ -3729,11 +3745,15 @@ async function connect(b, { onStep, device, quiet = false } = {}) {
     onStep?.(b.step);
     draw();
   };
-  if (!quiet) asked = run;
+  if (!quiet) {
+    asked = run;
+    if (job?.quiet && job.bulb.misses) job.stop(); // looking for a bulb that is away slows down the browser's list
+  }
   try {
     if (!device) {
       step("choose");
-      device = await unlessHalted(chooseDevice());
+      device = await unlessHalted(chooseDevice(b));
+      if (b.device) log(`${b.name}: ${b.device.id === device.id ? "same" : "new"} Bluetooth address`);
     }
     if (bulbs.some(x => x !== b && x.online && x.device === device)) throw fault("same-device");
     // One bulb at a time. Someone pressing a button goes before a reconnection in the background.
@@ -3762,7 +3782,7 @@ async function connect(b, { onStep, device, quiet = false } = {}) {
     if (quiet && (b.leaving || !bulbs.includes(b))) throw fault("stopped");
     if (gentle === 2) store("small", ($("small").checked = true));
     if (!quiet) gentle = 0;
-    Object.assign(b, { lamp, device, online: true, leaving: false, waiting: false, since: Date.now(), deviceId: device.id });
+    Object.assign(b, { lamp, device, online: true, leaving: false, waiting: false, loop: null, unlisted: false, outlived: false, since: Date.now(), deviceId: device.id, label: device.name || b.label || "" });
     hold(b, lamp);
     $("unsupported").hidden = true;
     if (bulbs.includes(b)) saveBulbs();
@@ -3811,12 +3831,14 @@ async function readBulb(b, lamp) {
   if (!b.product) {
     b.product = (await get("Product", 0, 40, 3)) || "unknown";
     await get("Firmware", 0, 40, 10);
+    await get("Matter version", 0, 40, 21); // 17039360 is 1.4
   }
   // How long this can last. The bulb knows when it got power and what its own limit is.
   const limits = await get("Connection limit", 0, 48, 1);
   const uptime = await get("Seconds since power-on", 0, 51, 2);
   b.ends = Date.now() + (Number(limits?.[1]) * 1000 || LASTS);
-  b.listensUntil = uptime == null ? 0 : Date.now() + LISTENS - Number(uptime) * 1000;
+  if (Number(uptime) * 1000 > LISTENS + 15000) b.patient = true;
+  b.listensUntil = b.patient ? Infinity : uptime == null ? 0 : Date.now() + LISTENS - Number(uptime) * 1000;
   const on = await get("On", 1, 6, 0);
   const level = await get("Level", 1, 8, 0);
   const features = await get("Colour features", 1, 768, 0xfffc);
@@ -3871,10 +3893,19 @@ function hangUpIfSilent(b, lamp, e) {
 function watchClock(b) {
   if (!b.online) return;
   const now = Date.now();
-  // Shortly before the bulb stops listening, start over: that gives another 15 minutes.
-  const closing = b.listensUntil - now;
+  if (now > b.ends + MINUTE && !b.outlived) {
+    b.outlived = true;
+    log(`${b.name}: still connected after its limit of ${Math.round((b.ends - b.since) / MINUTE)} minutes`);
+    if (b.strict) { b.strict = false; saveBulbs(); }
+  }
+  if (!b.strict) {
+    if (b.minutesLeft) { b.minutesLeft = null; draw(); }
+    return;
+  }
+  // Start over shortly before the bulb hangs up or can't be found any more: that gives another 15 minutes.
+  const closing = Math.min(b.listensUntil, b.ends) - now;
   if (closing > 15000 && closing < 90000 && now - b.since > 5 * MINUTE && now - b.touched > 5000) {
-    log(`${b.name}: starting a fresh connection while the bulb still listens`);
+    log(`${b.name}: starting a fresh connection in time`);
     b.renewing = true;
     return hangUp(b.lamp, b.device);
   }
@@ -3887,41 +3918,52 @@ function lost(b, lamp) {
   if (!lamp || b.lamp !== lamp || !b.online) return;
   const lasted = Math.round((Date.now() - b.since) / 1000);
   log(`${b.name}: the connection lasted ${Math.floor(lasted / 60)} min ${lasted % 60} s`);
-  const ranOut = Date.now() > b.ends - 30000;
+  const ranOut = Math.abs(Date.now() - b.ends) < 20000;
+  if (ranOut && !b.strict) {
+    b.strict = true;
+    log(`${b.name}: it hung up at its limit, so from now on the page starts over in time`);
+    if (bulbs.includes(b)) saveBulbs();
+  }
+  const gone = !b.patient && (ranOut || (b.listensUntil && Date.now() > b.listensUntil)); // no use looking for it until it gets power again
   Object.assign(b, { online: false, lamp: null, pending: null, minutesLeft: null });
   b.device.gatt.disconnect(); // some browsers keep a dead link open otherwise
   if (b.leaving) return draw();
   const planned = b.renewing;
   b.renewing = false;
   if (planned) log(`${b.name}: planned`);
-  else if (ranOut) toast(`${b.name} ended the connection. A bulb allows ${Math.round((b.ends - b.since) / MINUTE)} minutes at a time. Turn it off and on and it comes back.`);
-  else toast(`Lost ${b.name}. Trying to reconnect.`);
-  reconnect(b, planned);
+  else if (ranOut && gone) toast(`${b.name} ended the connection. A bulb allows ${Math.round((b.ends - b.since) / MINUTE)} minutes at a time. Turn it off and on at the wall, then press Connect.`);
+  else toast(gone ? `Lost ${b.name}. Turn it off and on at the wall, then press Connect.` : `Lost ${b.name}. Trying to reconnect.`);
+  reconnect(b, planned, gone && !planned);
 }
 
-// Keeps trying for as long as the page is open, so a bulb comes back by itself after its switch is flipped.
-async function reconnect(b, planned) {
+// Keeps trying for as long as the page is open. That finds a bulb that only lost the radio link. A bulb that lost
+// power takes a new Bluetooth address, so to the browser it is a stranger that has to be picked in the list again.
+async function reconnect(b, planned, gone) {
   const loop = (b.loop = {});
   const wanted = () => b.loop === loop && !b.online && !b.leaving && bulbs.includes(b);
-  b.waiting = true;
+  b.waiting = !gone;
   b.misses = 0;
   draw();
   for (let n = 0; ; n++) {
-    await pause([planned ? 300 : 1500, 3000, 5000, 8000][n] ?? 12000);
-    while (wanted() && (job || asked || (onPhone && document.visibilityState !== "visible"))) await pause(400);
+    await pause([planned ? 300 : 1500, 3000, 5000, 8000, 12000, 12000][n] ?? 20000);
+    while (wanted() && (job || asked || (onPhone && !hosting && document.visibilityState !== "visible"))) await pause(400);
     if (!wanted()) return;
     try {
       await connect(b, { device: b.device, quiet: true });
       if (!planned || n) toast(`${b.name} is back`);
       return;
     } catch { b.misses++; }
-    if (n === 5 && wanted()) toast(`${b.name} is out of reach. Turn it off and on and it comes back.`);
+    if (n === 5 && wanted() && b.waiting) {
+      b.waiting = false;
+      draw();
+      toast(`${b.name} is out of reach. Turn it off and on at the wall, then press Connect.`);
+    }
   }
 }
 
 async function disconnect(b) {
   const { lamp, device } = b;
-  Object.assign(b, { leaving: true, waiting: false, online: false, lamp: null, pending: null, minutesLeft: null });
+  Object.assign(b, { leaving: true, waiting: false, loop: null, online: false, lamp: null, pending: null, minutesLeft: null });
   if (job?.quiet && b.step) job.stop();
   draw();
   if (lamp) await hangUp(lamp, device);
@@ -4010,7 +4052,7 @@ function glow(b) {
 // ---------- phones: a locked screen drops Bluetooth, so keep it on while connected ----------
 let wake = null, waking = false;
 async function keepAwake() {
-  const want = onPhone && !demo && document.visibilityState === "visible" && bulbs.some(b => b.online);
+  const want = onPhone && !remoteKey && !demo && document.visibilityState === "visible" && bulbs.some(b => b.online);
   if (!want) { wake?.release().catch(() => {}); wake = null; return; }
   if (wake || waking || !navigator.wakeLock) return;
   waking = true;
@@ -4051,7 +4093,7 @@ function draw() {
     el.style.setProperty("--glow", lit ? glow(b) : "#2b2b2b");
     el.style.setProperty("--power", lit ? 0.22 + 0.78 * (b.brightness / 100) : 0);
     el.querySelector("b").textContent = b.name;
-    el.querySelector(".tag span").textContent = b.waiting ? "Waiting" : b.step ? "Connecting" : !b.online ? "Not connected"
+    el.querySelector(".tag span").textContent = asked?.bulb === b ? "Connecting" : b.waiting ? "Waiting" : !b.online ? "Not connected"
       : b.minutesLeft ? `${b.minutesLeft} min left` : b.on ? `${b.brightness}%` : "Off";
   });
   if (bulbs.length) drawControls();
@@ -4067,21 +4109,25 @@ function drawControls() {
   $("chosen").textContent = single ? b.name : list.length === bulbs.length ? "All bulbs" : list.map(x => x.name).join(", ");
   $("selectall").hidden = list.length === bulbs.length;
   $("edit").hidden = !single;
-  const power = $("power"), lit = list.some(x => x.online && x.on);
+  const power = $("power"), lit = list.some(x => x.online && x.on), trying = asked?.bulb;
   power.className = online ? "switch" : "btn main";
-  const trying = b.step && !b.waiting;
   power.textContent = online ? (lit ? "On" : "Off") : trying ? "Connecting…" : "Connect";
   if (online) {
     power.setAttribute("role", "switch");
     power.setAttribute("aria-checked", lit);
     power.setAttribute("aria-label", "Light");
   } else for (const name of ["role", "aria-checked", "aria-label"]) power.removeAttribute(name);
-  $("power").disabled = !online && (!single || !!asked);
-  $("power").hidden = !online && !!remoteKey;
-  $("note").textContent = online ? "" : remoteKey ? "Not connected to the PC. Turn it off and on at the wall." : !single ? "Select one bulb to connect it." : trying ? b.step
-    : b.waiting ? `Waiting for ${b.name}. Turn it off and on at the wall and it comes back by itself.`
-    : `Turn ${b.name} off and on at the wall, then press Connect.`;
-  $("note").hidden = online;
+  power.disabled = !online && !!trying;
+  power.hidden = !online && (!single || !!remoteKey);
+  // With several bulbs selected, the ones that aren't connected get their own button, one after the other.
+  const missing = list.filter(x => !x.online), next = missing[0], join = $("join");
+  join.hidden = single || !next || !!remoteKey;
+  join.className = online ? "btn" : "btn main";
+  join.textContent = trying ? "Connecting…" : `Connect ${next?.name}`;
+  join.disabled = !!trying;
+  $("note").hidden = !next;
+  $("note").className = online ? "short" : "";
+  if (next) $("notetext").textContent = advice(list, missing);
   $("panel").inert = !online;
   $("panel").style.opacity = online ? 1 : 0.4;
   $("colorbox").hidden = !list.some(x => x.hasColor);
@@ -4099,6 +4145,17 @@ function drawControls() {
   $("dot").style.background = b.mode === "color" ? glow(b) : "#fff";
   $("wheel").setAttribute("aria-valuenow", b.hue);
   $("wheel").setAttribute("aria-valuetext", b.mode === "color" ? `Hue ${b.hue} degrees, ${b.sat}% strength` : "White");
+}
+
+function advice(list, missing) {
+  const [b] = missing, one = missing.length === 1, them = one ? "it" : "them";
+  if (asked?.bulb) return asked.bulb.step;
+  if (missing.length < list.length) return `${one ? `${b.name} isn't` : `${missing.length} bulbs aren't`} connected.${remoteKey ? ` Turn ${them} off and on at the wall, then connect ${them} on the PC.` : ""}`;
+  if (remoteKey) return `Not connected. Turn ${them} off and on at the wall, then press Connect on the PC.`;
+  if (!one) return "Turn them off and on at the wall, then connect them one by one.";
+  const where = b.unlisted && b.label ? ` It is called ${b.label} there.` : "";
+  return b.waiting ? `Trying to reach ${b.name}. If its switch was flipped, turn it on, press Connect and pick it in the list.${where}`
+    : `Turn ${b.name} off and on at the wall, press Connect, and pick it in the list.${where}`;
 }
 
 function drawScenes() {
@@ -4155,15 +4212,18 @@ $("brightness").oninput = e => change({ brightness: +e.target.value });
 $("kelvin").oninput = e => change({ kelvin: +e.target.value });
 $("selectall").onclick = () => { selected = new Set(bulbs.map(b => b.id)); draw(); };
 $("alloff").onclick = () => { for (const b of bulbs) if (b.online) apply(b, { on: false }); draw(); };
-$("power").onclick = async () => {
-  const list = chosen();
-  if (list.some(b => b.online)) return change({ on: !list.some(b => b.online && b.on) });
-  const [b] = list;
+async function join(b) {
   try {
     await connect(b, { onStep: text => toast(text, true) });
     toast(`${b.name} connected`);
   } catch (e) { toast(explain(e)); }
+}
+$("power").onclick = () => {
+  const list = chosen();
+  if (list.some(b => b.online)) change({ on: !list.some(b => b.online && b.on) });
+  else join(list[0]);
 };
+$("join").onclick = () => { const b = chosen().find(b => !b.online); if (b) join(b); };
 
 function fromPointer(e) {
   const r = $("wheel").getBoundingClientRect();
@@ -4235,8 +4295,8 @@ $("edit").onclick = () => {
   [editing] = chosen();
   $("name").value = editing.name;
   $("blink").hidden = !editing.online;
-  $("drop").hidden = !editing.online && !editing.waiting;
-  $("drop").textContent = editing.online ? "Disconnect" : "Stop waiting";
+  $("drop").hidden = !editing.online && !editing.loop;
+  $("drop").textContent = editing.online ? "Disconnect" : "Stop looking";
   $("editbox").showModal();
 };
 $("editform").onsubmit = e => {
@@ -4522,7 +4582,7 @@ if (!remoteKey && (onIphone || !navigator.bluetooth)) {
     : "This link is incomplete. Press Phone remote on the PC and scan the code.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 8");
+log("Page opened, version 9");
 drawScenes();
 draw();
 
@@ -4534,7 +4594,10 @@ async function resume() {
   for (const b of [...bulbs]) {
     const device = b.deviceId && known.find(d => d.id === b.deviceId);
     if (!device || demo || b.online || asked) continue;
+    b.waiting = true;
     try { await connect(b, { device, quiet: true }); toast(`${b.name} is back`); } catch { /* logged; the Connect button still works */ }
+    b.waiting = false;
+    draw();
   }
 }
 if (!remoteKey) resume().catch(e => log(`Can't look up earlier bulbs: ${e.message}`));
