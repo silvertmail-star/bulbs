@@ -29,7 +29,7 @@ h1, h2, h3 { font-weight: 600; margin: 0; }
 .top, .track, main, .empty, .warn { max-width: 720px; margin: 0 auto; padding-left: 20px; padding-right: 20px; }
 .top { display: flex; align-items: center; gap: 12px; padding-top: 22px; padding-bottom: 14px; }
 h1 { font-size: 19px; margin-right: auto; }
-.btn, .top button, .empty button { min-height: 44px; padding: 0 18px; border-radius: 22px; background: var(--face); box-shadow: var(--raise); }
+.btn, .top button, .empty button { min-height: 44px; white-space: nowrap; padding: 0 18px; border-radius: 22px; background: var(--face); box-shadow: var(--raise); }
 .btn:active, .top button:active { box-shadow: var(--sink); }
 .btn.main { background: var(--fire); color: #1a0d00; font-weight: 600; }
 .btn.bad { color: var(--bad); }
@@ -44,7 +44,7 @@ h1 { font-size: 19px; margin-right: auto; }
 .lamp[aria-pressed=true] { box-shadow: var(--raise), inset 0 0 0 2px var(--orange); }
 .stem { display: none; }
 .head { position: absolute; top: 20px; left: 50%; width: 30px; height: 28px; margin-left: -15px; border-radius: 9px; background: #3a3a3a; box-shadow: inset 0 -5px 0 var(--glow); }
-.beam { position: absolute; top: 48px; left: 0; right: 0; height: 82px; opacity: var(--power, 0); background: linear-gradient(var(--glow), transparent); clip-path: polygon(calc(50% - 13px) 0, calc(50% + 13px) 0, calc(50% + 40px) 100%, calc(50% - 40px) 100%); }
+.beam { position: absolute; top: 48px; left: 0; right: 0; height: 82px; opacity: var(--power, 0); background: linear-gradient(var(--glow), transparent); clip-path: polygon(calc(50% - 13px) 0, calc(50% + 13px) 0, calc(50% + min(40px, 42%)) 100%, calc(50% - min(40px, 42%)) 100%); }
 .tag { position: absolute; left: 8px; right: 8px; bottom: 14px; line-height: 1.3; }
 .tag b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag span { font-size: 13px; color: var(--soft); }
@@ -107,12 +107,18 @@ dialog details { margin-top: 0; }
   .card { padding: 22px 20px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+#phonecode svg { display: block; width: min(240px, 100%); margin: 4px auto 14px; border-radius: 14px; }
+#phonelink { overflow-wrap: anywhere; text-align: center; color: var(--ink); }
+.remote :is(#add, #edit, #savescene, details, #scenes .btn + .btn) { display: none !important; }
+dialog a { color: var(--orange); }
 </style>
 </head>
 <body>
 <header class="room">
   <div class="top">
     <h1 id="title">Bulb control</h1>
+    <button id="phone" hidden>Phone remote</button>
     <button id="alloff">All off</button>
     <button id="add" aria-label="Add bulb" title="Add bulb">+</button>
   </div>
@@ -192,13 +198,36 @@ dialog details { margin-top: 0; }
     </div>
   </form>
 </dialog>
+<dialog id="phonebox">
+  <h2>Phone remote</h2>
+  <div id="phonehere" hidden>
+    <ol>
+      <li>Connect the phone to the same Wi-Fi as this PC.</li>
+      <li>If Windows asks about the firewall, choose Allow.</li>
+      <li>Point the phone's camera at the code and open the link.</li>
+    </ol>
+    <div id="phonecode"></div>
+    <p id="phonelink"></p>
+    <p>This PC does the Bluetooth, so keep this page and the black window open.</p>
+    <div class="end"><button type="button" class="btn" id="phoneoff">Turn off</button><button type="button" class="btn main" data-close>Done</button></div>
+  </div>
+  <div id="phoneget">
+    <p>Any phone can be the remote while this PC does the Bluetooth. That needs the PC version, because a website can't reach your phone.</p>
+    <ol>
+      <li>Download <a href="bulb-control.zip" download>bulb-control.zip</a> and unzip it.</li>
+      <li>Double-click start.bat. If Windows warns about it, choose Run.</li>
+      <li>Add your bulbs there and press Phone remote.</li>
+    </ol>
+    <div class="end"><button type="button" class="btn main" data-close>Close</button></div>
+  </div>
+</dialog>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script type="module">
 // ---------- Bluetooth and Matter engine ----------
 // From https://github.com/Pronoob69/Claude-fixes (kajplats-bluetooth-remote).
-// Three changes: the service is named in full, because Bluefy refuses the number; the page can set the
-// packet size; and sending into a closed connection fails instead of waiting forever.
+// Changes: the service is named in full, because Bluefy refuses the number; the page can set the packet size;
+// sending into a closed connection fails instead of waiting forever; a failed greeting leaves no timer behind.
 // It includes noble-curves and noble-hashes, MIT License, (c) 2022 Paul Miller (paulmillr.com).
 const { Lamp, parseCode, uint } = (() => {
 // node_modules/@noble/hashes/_u64.js
@@ -3147,6 +3176,7 @@ var Btp = class {
       ok = r2;
       bad = j;
     });
+    ready.catch(() => {});
     const t = setTimeout(() => bad(new MatterError("btp-timeout", "no BTP handshake response")), 15e3);
     this.handler = (e) => {
       const v = e.target.value, b = new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
@@ -3468,9 +3498,12 @@ const onIphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform 
 const onApple = onIphone || /Macintosh/.test(navigator.userAgent);
 const onPhone = onIphone || /Android|Mobile/.test(navigator.userAgent);
 
+// On a phone that is a remote for the PC, the address holds the key the PC gave it.
+const remoteKey = /^\?k=([a-z0-9]{8,40})$/.exec(location.search)?.[1];
+
 // ---------- storage: everything stays in this browser ----------
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
-const store = (key, value) => { if (!demo) try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+const store = (key, value) => { if (!demo && !remoteKey) try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
 
 let demo = false;
 const freshState = () => ({
@@ -3480,8 +3513,8 @@ const freshState = () => ({
 });
 // Saved data can be damaged or from an older version, so keep only what makes sense.
 const saved = key => { const list = load(key, []); return Array.isArray(list) ? list.filter(x => x && typeof x.id === "string") : []; };
-let bulbs = saved("bulbs").filter(b => /^\d{11}$|^\d{21}$/.test(b.code)).map(({ id, code, name, deviceId }) => ({ id, code, name: String(name || "Bulb"), deviceId, ...freshState() }));
-let scenes = saved("scenes").filter(s => s.states && typeof s.states === "object").map(s => ({ ...s, name: String(s.name || "Scene") }));
+let bulbs = remoteKey ? [] : saved("bulbs").filter(b => /^\d{11}$|^\d{21}$/.test(b.code)).map(({ id, code, name, deviceId }) => ({ id, code, name: String(name || "Bulb"), deviceId, ...freshState() }));
+let scenes = remoteKey ? [] : saved("scenes").filter(s => s.states && typeof s.states === "object").map(s => ({ ...s, name: String(s.name || "Scene") }));
 let selected = new Set();
 const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name, deviceId }) => ({ id, code, name, deviceId })));
 const saveScenes = () => store("scenes", scenes);
@@ -3567,7 +3600,14 @@ async function chooseDevice() {
   }
 }
 
-const pause = ms => new Promise(r => setTimeout(r, ms));
+// Browsers slow down the timers of a page in the background, but not those of a worker. While a phone is the
+// remote, the page on the PC is usually in the background.
+let clock;
+function pause(ms) {
+  if (!hosting) return new Promise(r => setTimeout(r, ms));
+  clock ??= new Worker(URL.createObjectURL(new Blob(["onmessage = e => setTimeout(() => e.ports[0].postMessage(0), e.data)"])));
+  return new Promise(r => { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { port1.close(); r(); }; clock.postMessage(ms, [port2]); });
+}
 function withTimeout(promise, ms) {
   let timer;
   return Promise.race([promise, new Promise((_, no) => (timer = setTimeout(() => no(fault("btp-timeout")), ms)))])
@@ -3660,7 +3700,13 @@ function channels(server, device) {
 
 let job = null;     // the connection being made right now
 let asked = null;   // the one someone pressed a button for, so Cancel knows what to stop
-let gentle = false; // small packets, after a connection broke halfway
+let gentle = 0;     // use small packets: 1 = worth a try after a connection broke halfway, 2 = big ones didn't fit
+const goodbyes = new WeakMap(); // connections being closed, by device
+function hangUp(lamp, device) {
+  const done = lamp.bye().catch(() => {});
+  goodbyes.set(device, done);
+  return done;
+}
 
 // Without a device this must be called straight from a click: the browser only shows its Bluetooth list then.
 async function connect(b, { onStep, device, quiet = false } = {}) {
@@ -3697,6 +3743,7 @@ async function connect(b, { onStep, device, quiet = false } = {}) {
     }
     job = run;
     step("link");
+    await unlessHalted(goodbyes.get(device));
     const server = await unlessHalted(link(device, run, log));
     lamp = new Lamp({ log, onClose: () => lost(b, lamp) });
     // addEventListener rather than an on… property, because iPhone browsers like Bluefy may only support this form.
@@ -3706,26 +3753,27 @@ async function connect(b, { onStep, device, quiet = false } = {}) {
       lamp.btp?.close();
       lost(b, lamp);
     }, { once: true });
-    const small = $("small").checked || gentle;
+    const small = $("small").checked || gentle > 0;
     await unlessHalted(lamp.connect(channels(server, device), pin, { small, step }));
     await unlessHalted(lamp.arm(patience()));
     await unlessHalted(readBulb(b, lamp));
     if (!lamp.btp?.open) throw fault("closed");
     if (quiet && (b.leaving || !bulbs.includes(b))) throw fault("stopped");
-    if (small) store("small", ($("small").checked = true));
-    gentle = false;
+    if (gentle === 2) store("small", ($("small").checked = true));
+    if (!quiet) gentle = 0;
     Object.assign(b, { lamp, device, online: true, leaving: false, waiting: false, since: Date.now(), deviceId: device.id });
     hold(b, lamp);
+    $("unsupported").hidden = true;
     if (bulbs.includes(b)) saveBulbs();
     log(`${b.name}: connected`);
   } catch (raw) {
     let e = toError(raw, b.step);
-    const halfway = ["btp", "pase", "ready"].includes(phase);
-    if (halfway && e.name === "NetworkError") e = Object.assign(fault("closed"), { message: e.message });
+    const halfway = ["btp", "pase", "ready"].includes(phase), refused = halfway && e.name === "NetworkError";
+    if (refused) e = Object.assign(fault("closed"), { message: e.message });
     log(`${b.name}: ${e.code === "stopped" ? "stopped" : `failed [${e.code ?? e.name}] ${e.message}`}`);
-    // Packets that are too big for this phone or PC look like a connection that breaks halfway.
-    if (halfway && ["btp-timeout", "timeout", "closed", "btp"].includes(e.code)) gentle = !gentle;
-    if (lamp) await lamp.bye().catch(() => {});
+    // Packets that are too big for this phone or PC get refused, arrive cut off, or just break the connection.
+    if (!quiet && halfway && ["btp-timeout", "timeout", "closed", "btp"].includes(e.code)) gentle = gentle ? 0 : refused || e.code === "btp" ? 2 : 1;
+    if (lamp) await hangUp(lamp, device);
     else if (!bulbs.some(x => x.online && x.device === device)) device?.gatt.disconnect();
     throw e;
   } finally {
@@ -3801,15 +3849,19 @@ async function readBulb(b, lamp) {
   }
 }
 
-// A bulb hangs up when it hears nothing for this long, and can't be found again until then. So keep it short
-// while the page is in view, and longer in the background, where browsers slow pages down.
-const patience = () => (document.visibilityState === "visible" ? 40 : 150);
+// A bulb hangs up when it hears nothing for this many seconds, and can't be found again until then. So keep it
+// short, except in the background: after 5 minutes there, browsers only run a page's timers once a minute.
+let hiddenSince = 0;
+const patience = () => (hiddenSince && Date.now() - hiddenSince > 4 * MINUTE ? 150 : 40);
 function hold(b, lamp) {
   b.extend = () => lamp.arm(patience()).catch(e => hangUpIfSilent(b, lamp, e));
   // The engine clears `keep` when the connection ends.
   lamp.keep = setInterval(() => { b.extend(); watchClock(b); }, 12000);
 }
-document.addEventListener("visibilitychange", () => { for (const b of bulbs) if (b.online) b.extend?.(); });
+document.addEventListener("visibilitychange", () => {
+  hiddenSince = document.visibilityState === "visible" ? 0 : Date.now();
+  for (const b of bulbs) if (b.online) b.extend?.();
+});
 function hangUpIfSilent(b, lamp, e) {
   log(`${b.name}: ${e.message}`);
   if (e.code === "timeout") lamp.btp?.close(e);
@@ -3823,7 +3875,7 @@ function watchClock(b) {
   if (closing > 15000 && closing < 90000 && now - b.since > 5 * MINUTE && now - b.touched > 5000) {
     log(`${b.name}: starting a fresh connection while the bulb still listens`);
     b.renewing = true;
-    return b.lamp.bye();
+    return hangUp(b.lamp, b.device);
   }
   const left = b.ends - now;
   b.minutesLeft = left < 3 * MINUTE && closing < 15000 ? Math.max(1, Math.round(left / MINUTE)) : null;
@@ -3841,7 +3893,7 @@ function lost(b, lamp) {
   const planned = b.renewing;
   b.renewing = false;
   if (planned) log(`${b.name}: planned`);
-  else if (ranOut) toast(`${b.name} ended the connection. Bulbs do that after 15 minutes. Turn it off and on and it comes back.`, true);
+  else if (ranOut) toast(`${b.name} ended the connection. A bulb allows ${Math.round((b.ends - b.since) / MINUTE)} minutes at a time. Turn it off and on and it comes back.`, true);
   else toast(`Lost ${b.name}. Trying to reconnect.`, true);
   reconnect(b, planned);
 }
@@ -3867,11 +3919,11 @@ async function reconnect(b, planned) {
 }
 
 async function disconnect(b) {
-  const { lamp } = b;
+  const { lamp, device } = b;
   Object.assign(b, { leaving: true, waiting: false, online: false, lamp: null, pending: null, minutesLeft: null });
   if (job?.quiet && b.step) job.stop();
   draw();
-  await lamp?.bye().catch(() => {});
+  if (lamp) await hangUp(lamp, device);
 }
 
 // ---------- commands ----------
@@ -3881,7 +3933,7 @@ function send(b, change) {
   b.pending = { ...b.pending, ...change };
   if (change.kelvin !== undefined) { delete b.pending.hue; delete b.pending.sat; }
   if (change.hue !== undefined) delete b.pending.kelvin;
-  if (!b.sending) drain(b);
+  if (!b.sending) (remoteKey ? relay : drain)(b);
 }
 async function drain(b) {
   b.sending = true;
@@ -3909,7 +3961,12 @@ async function drain(b) {
   }
   b.sending = false;
 }
-function apply(b, values) {
+function apply(b, wanted) {
+  // In a mixed group, a bulb only gets what it can do.
+  const values = { ...wanted };
+  if (!b.hasColor) { delete values.hue; delete values.sat; }
+  if (!b.hasWhite) delete values.kelvin;
+  if (!Object.keys(values).length) return;
   const turnOn = values.on === undefined && !b.on;
   Object.assign(b, values);
   b.touched = Date.now();
@@ -3974,7 +4031,7 @@ function draw() {
   $("title").textContent = demo ? "Bulb control demo" : "Bulb control";
   $("track").hidden = $("main").hidden = !bulbs.length;
   $("alloff").hidden = !bulbs.some(b => b.online);
-  $("empty").hidden = !!bulbs.length;
+  $("empty").hidden = !!bulbs.length || !!remoteKey;
 
   const lamps = $("lamps");
   while (lamps.children.length > bulbs.length) lamps.lastChild.remove();
@@ -3998,6 +4055,7 @@ function draw() {
   });
   if (bulbs.length) drawControls();
   keepAwake();
+  publish();
 }
 
 function drawControls() {
@@ -4018,7 +4076,8 @@ function drawControls() {
     power.setAttribute("aria-label", "Light");
   } else for (const name of ["role", "aria-checked", "aria-label"]) power.removeAttribute(name);
   $("power").disabled = !online && (!single || !!asked);
-  $("note").textContent = online ? "" : !single ? "Select one bulb to connect it." : trying ? b.step
+  $("power").hidden = !online && !!remoteKey;
+  $("note").textContent = online ? "" : remoteKey ? "Not connected to the PC. Turn it off and on at the wall." : !single ? "Select one bulb to connect it." : trying ? b.step
     : b.waiting ? `Waiting for ${b.name}. Turn it off and on at the wall and it comes back by itself.`
     : `Turn ${b.name} off and on at the wall, then press Connect.`;
   $("note").hidden = online;
@@ -4054,7 +4113,7 @@ function drawScenes() {
       swatches.append(i);
     }
     use.append(swatches, s.name);
-    use.onclick = () => useScene(s);
+    use.onclick = () => (remoteKey ? order({ scene: s.id }) : useScene(s));
     const del = document.createElement("button");
     del.className = "btn";
     del.textContent = "×";
@@ -4068,6 +4127,7 @@ function drawScenes() {
     li.append(use, del);
     return li;
   }));
+  publish();
 }
 function useScene(scene) {
   let missing = 0;
@@ -4135,7 +4195,11 @@ $("savescene").onsubmit = e => {
 };
 
 // ---------- adding and editing ----------
-for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => { asked?.stop(); b.closest("dialog").close(); };
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => {
+  const box = b.closest("dialog");
+  if (box === $("pairbox")) asked?.stop();
+  box.close();
+};
 $("add").onclick = () => { $("copylog2").hidden = true; $("pairerror").hidden = true; $("pairbox").showModal(); $("code").focus(); };
 $("pairform").onsubmit = async e => {
   e.preventDefault();
@@ -4160,6 +4224,7 @@ $("pairform").onsubmit = async e => {
   $("pairgo").disabled = false;
   $("pairgo").textContent = "Find bulb";
   draw();
+  document.querySelector(".lamp[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 };
 // A closed window mid-connection would hide what is happening.
 $("pairbox").oncancel = e => { if (asked) e.preventDefault(); };
@@ -4213,6 +4278,212 @@ $("copylog").onclick = $("copylog2").onclick = async () => {
 $("small").checked = load("small", false);
 $("small").onchange = e => store("small", e.target.checked);
 
+// ---------- a phone as the remote ----------
+// iPhones can't talk to the bulbs, so a PC running start.bat can do the Bluetooth while phones on the same
+// Wi-Fi send it commands. serve.ps1 passes messages between the two. The codes never leave the PC.
+let hosting = false, told = "", telling = false;
+const call = (path, body, signal) => fetch(path, {
+  method: body ? "POST" : "GET", body, signal, cache: "no-store", headers: { "X-Bulbs": remoteKey ?? "pc" },
+}).then(r => { if (!r.ok) throw new Error(`answer ${r.status}`); return r.status === 204 ? null : r.json(); });
+
+// --- on the PC
+async function publish() {
+  if (!hosting || telling) return;
+  telling = true;
+  for (;;) {
+    const news = JSON.stringify({
+      bulbs: bulbs.map(({ id, name, online, waiting, on, brightness, mode, hue, sat, kelvin, hasColor, hasWhite, minKelvin, maxKelvin, minutesLeft }) =>
+        ({ id, name, online, waiting, on, brightness, mode, hue, sat, kelvin, hasColor, hasWhite, minKelvin, maxKelvin, minutesLeft })),
+      scenes,
+    });
+    if (news === told) break;
+    try { await call("state", news); told = news; } catch { await pause(2000); }
+  }
+  telling = false;
+}
+function obey(o) {
+  const scene = scenes.find(s => s.id === o.scene), b = bulbs.find(x => x.id === o.id);
+  if (scene) return useScene(scene);
+  if (!b?.online) return;
+  const values = typeof o.on === "boolean" ? { on: o.on } : {};
+  for (const [key, low, high] of [["brightness", 1, 100], ["hue", 0, 359], ["sat", 0, 100], ["kelvin", b.minKelvin, b.maxKelvin]]) {
+    if (Number.isFinite(o[key])) values[key] = Math.min(high, Math.max(low, Math.round(o[key])));
+  }
+  if ("sat" in values !== "hue" in values) return;
+  apply(b, values);
+  draw();
+}
+async function host() {
+  hosting = true;
+  publish();
+  for (let next = ""; hosting; ) {
+    try {
+      const news = await call(`orders?after=${next}`);
+      next = news.next;
+      for (const text of news.orders) try { obey(JSON.parse(text)); } catch (e) { log(`Order from the phone: ${e.message}`); }
+    } catch { await pause(2000); }
+  }
+}
+async function switchPhone(on) {
+  let key = load("phoneKey", "");
+  if (!/^[a-z0-9]{8,40}$/.test(key)) store("phoneKey", (key = Array.from(crypto.getRandomValues(new Uint8Array(12)), x => "abcdefghijkmnpqrstuvwxyz23456789"[x % 32]).join("")));
+  const answer = await call("phone", JSON.stringify({ key: on ? key : "" }));
+  store("phoneOn", !!answer.address);
+  return { ...answer, link: answer.address && `${answer.address}?k=${key}` };
+}
+$("phone").onclick = async () => {
+  $("phonebox").showModal();
+  if (!hosting && $("phonehere").hidden) return;
+  $("phonelink").textContent = "One moment…";
+  $("phonecode").replaceChildren();
+  try {
+    const { link, problem } = await switchPhone(true);
+    if (!link) return ($("phonelink").textContent = `This didn't work: ${problem}. Is the PC connected to your Wi-Fi?`);
+    $("phonelink").textContent = link;
+    $("phonecode").innerHTML = qr(link);
+  } catch (e) { $("phonelink").textContent = `The black window doesn't answer (${e.message}). Start start.bat again.`; }
+};
+$("phoneoff").onclick = () => { switchPhone(false).catch(() => {}); $("phonebox").close(); toast("Phones can't connect any more."); };
+async function offerPhone() {
+  try { await call("orders"); } catch { return; } // not served by serve.ps1
+  $("phone").hidden = $("phonehere").hidden = false;
+  $("phoneget").hidden = true;
+  if (load("phoneOn", false)) switchPhone(true).catch(() => {});
+  // Only one tab may serve the phones. Another one takes over when this one closes.
+  if (navigator.locks) navigator.locks.request("bulbs", host); else host();
+}
+
+// --- on the phone
+let lastState = null, checkAgain;
+const trouble = text => { $("unsupported").textContent = text; $("unsupported").hidden = !text; };
+function until(ms) { const stop = new AbortController(); setTimeout(() => stop.abort(), ms); return stop; }
+const order = o => call("orders", JSON.stringify(o), until(5000).signal).catch(() => trouble("That didn't reach the PC."));
+async function relay(b) {
+  b.sending = true;
+  while (b.pending) {
+    const change = b.pending;
+    b.pending = null;
+    await order({ id: b.id, ...change });
+  }
+  b.sending = false;
+}
+function follow(state) {
+  lastState = state;
+  clearTimeout(checkAgain);
+  let held = false;
+  if (!state) for (const b of bulbs) b.online = false;
+  else bulbs = state.bulbs.map(news => {
+    const b = bulbs.find(x => x.id === news.id) ?? { ...freshState() };
+    // What the finger is doing right now wins over older news from the PC.
+    const busy = b.sending || Date.now() - b.touched < 700;
+    if (!busy) return Object.assign(b, news);
+    held = true;
+    return Object.assign(b, { name: news.name, online: news.online });
+  });
+  if (held) checkAgain = setTimeout(() => follow(lastState), 750);
+  scenes = state?.scenes ?? scenes;
+  drawScenes();
+  draw();
+  document.querySelector(".scenes").hidden = !scenes.length;
+  trouble(state ? bulbs.length ? "" : "There are no bulbs on the PC yet. Add them there first." : "Open Bulb control on the PC.");
+}
+async function beRemote() {
+  document.body.classList.add("remote");
+  trouble("Connecting to the PC…");
+  // A phone that was locked keeps waiting on a dead connection, so ask again when it wakes up.
+  let waiting, woke = false;
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { woke = true; waiting?.abort(); } });
+  for (let next = "", misses = 0; ; ) {
+    try {
+      waiting = until(30000);
+      const news = await call(`state?after=${next}`, null, waiting.signal);
+      if (news.next !== next || misses) follow(news.page ? news.state : null);
+      woke = false;
+      next = news.next;
+      misses = 0;
+    } catch (e) {
+      if (woke) { woke = false; next = ""; continue; }
+      misses++;
+      if (e.message === "answer 403") trouble("This link is no longer valid. Scan the code on the PC again.");
+      else if (misses > 1) trouble("Can't reach the PC. Is it awake, is Bulb control open there, and is this phone on the same Wi-Fi?");
+      if (misses > 1) for (const b of bulbs) b.online = false;
+      draw();
+      await pause(Math.min(5000, 700 * misses));
+    }
+  }
+}
+
+// Draws text as a QR code. Byte mode, error correction level L, up to 106 characters.
+function qr(text) {
+  const data = new TextEncoder().encode(text);
+  const version = [17, 32, 53, 78, 106].findIndex(n => data.length <= n) + 1;
+  if (!version) throw new Error("the address is too long");
+  const words = [19, 34, 55, 80, 108][version - 1], extra = [7, 10, 15, 20, 26][version - 1], size = 17 + 4 * version;
+  const bits = [];
+  const put = (value, n) => { for (let i = n - 1; i >= 0; i--) bits.push(value >> i & 1); };
+  put(4, 4);
+  put(data.length, 8);
+  for (const x of data) put(x, 8);
+  put(0, Math.min(4, words * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  for (let pad = 236; bits.length < words * 8; pad ^= 253) put(pad, 8);
+  // Reed-Solomon check bytes.
+  const times = (a, b) => { let c = 0; for (; b; b >>= 1) { if (b & 1) c ^= a; a = a << 1 ^ (a > 127 ? 285 : 0); } return c; };
+  let divisor = [1];
+  for (let i = 0, root = 1; i < extra; i++, root = times(root, 2)) divisor = [...divisor, 0].map((v, k) => v ^ (k ? times(divisor[k - 1], root) : 0));
+  const rest = [...Array.from({ length: words }, (_, i) => parseInt(bits.slice(i * 8, i * 8 + 8).join(""), 2)), ...Array(extra).fill(0)];
+  for (let i = 0; i < words; i++) { const lead = rest[i]; for (let k = 0; k <= extra; k++) rest[i + k] ^= times(divisor[k], lead); }
+  for (const x of rest.slice(words)) put(x, 8);
+  // The fixed parts: three corners, one alignment mark, two dotted lines.
+  const grid = Array.from({ length: size }, () => Array(size).fill(null));
+  const square = (top, left, from, to, dark) => {
+    for (let y = from; y <= to; y++) for (let x = from; x <= to; x++) if (grid[top + y]?.[left + x] !== undefined) grid[top + y][left + x] = +dark(Math.max(Math.abs(x), Math.abs(y)));
+  };
+  for (const [top, left] of [[3, 3], [3, size - 4], [size - 4, 3]]) square(top, left, -4, 4, d => d !== 2 && d !== 4);
+  if (version > 1) square(size - 7, size - 7, -2, 2, d => d !== 1);
+  for (let i = 8; i < size - 8; i++) grid[6][i] = grid[i][6] = +!(i % 2);
+  const label = (mask, draw) => {
+    let code = (1 << 3 | mask) << 10; // level L
+    for (let i = 14; i >= 10; i--) if (code >> i & 1) code ^= 1335 << (i - 10);
+    code = ((1 << 3 | mask) << 10 | code) ^ 21522;
+    for (let i = 0; i < 15; i++) {
+      const bit = code >> i & 1;
+      draw[i < 6 ? i : i < 8 ? i + 1 : size - 15 + i][8] = bit;
+      draw[8][i < 8 ? size - 1 - i : i < 9 ? 7 : 14 - i] = bit;
+    }
+    draw[size - 8][8] = 1;
+  };
+  label(0, grid);
+  // The data runs in a zigzag of two columns, from the bottom right.
+  const cells = [];
+  for (let right = size - 1, up = true; right > 0; right -= 2, up = !up) {
+    if (right === 6) right--;
+    for (let i = 0; i < size; i++) for (const x of [right, right - 1]) { const y = up ? size - 1 - i : i; if (grid[y][x] === null) cells.push([y, x]); }
+  }
+  const MASKS = [(y, x) => (y + x) % 2, y => y % 2, (y, x) => x % 3, (y, x) => (y + x) % 3, (y, x) => (y >> 1) + (x / 3 | 0) & 1, (y, x) => y * x % 2 + y * x % 3, (y, x) => y * x % 2 + y * x % 3 & 1, (y, x) => (y + x) % 2 + y * x % 3 & 1];
+  let best, least = Infinity;
+  MASKS.forEach((mask, n) => {
+    const draw = grid.map(row => row.slice());
+    cells.forEach(([y, x], i) => (draw[y][x] = (bits[i] ?? 0) ^ +!mask(y, x)));
+    label(n, draw);
+    // Prefer the pattern that is easiest to scan: no long runs, no blocks, about as much dark as light.
+    let score = 0, dark = 0;
+    const lines = [...draw, ...draw.map((_, x) => draw.map(row => row[x]))].map(line => line.join(""));
+    for (const line of lines) {
+      for (const run of line.match(/0{5,}|1{5,}/g) ?? []) score += run.length - 2;
+      score += 40 * ((line.match(/(?=10111010000)/g) ?? []).length + (line.match(/(?=00001011101)/g) ?? []).length);
+    }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      dark += draw[y][x];
+      if (y && x && draw[y][x] === draw[y - 1][x] && draw[y][x] === draw[y][x - 1] && draw[y][x] === draw[y - 1][x - 1]) score += 3;
+    }
+    score += 10 * Math.floor(Math.abs(dark / size / size - 0.5) * 20);
+    if (score < least) { least = score; best = draw; }
+  });
+  const path = best.flatMap((row, y) => row.map((v, x) => (v ? `M${x + 4} ${y + 4}h1v1h-1z` : ""))).join("");
+  return `<svg viewBox="0 0 ${size + 8} ${size + 8}" role="img" aria-label="QR code with the link"><path fill="#fff" d="M0 0h${size + 8}v${size + 8}H0z"/><path d="${path}" shape-rendering="crispEdges"/></svg>`;
+}
+
 // ---------- demo ----------
 const fakeLamp = () => Object.fromEntries(["on", "level", "mireds", "xy", "hueSat", "invoke", "bye"].map(k => [k, async () => {}]));
 function demoBulb(name, values) {
@@ -4239,15 +4510,18 @@ $("trydemo").onclick = () => {
 };
 
 // ---------- start ----------
-if (onIphone || !navigator.bluetooth) {
+if (remoteKey) beRemote();
+else if (location.hostname === "localhost") offerPhone();
+else if (/Windows/.test(navigator.userAgent) && isSecureContext) $("phone").hidden = false; // the website only explains it
+if (!remoteKey && (onIphone || !navigator.bluetooth)) {
   $("unsupported").hidden = false;
-  $("unsupported").textContent = onIphone
-    ? "Apple doesn't let iPhones and iPads control these bulbs over Bluetooth, in any browser. Open this page in Chrome or Edge on a Windows PC, or in Chrome on Android."
+  $("unsupported").textContent = onIphone && isSecureContext
+    ? "Apple doesn't let iPhones and iPads control these bulbs over Bluetooth, in any browser. A Windows PC can do it, and then this phone can be the remote: open this page there and press Phone remote. Chrome on Android works too."
     : isSecureContext ? "This browser can't use Bluetooth. Open the page in Chrome or Edge on a computer, or in Chrome on Android."
-    : "Bluetooth needs a secure address. Open this page with start.bat or from an https address.";
+    : "This link is incomplete. Press Phone remote on the PC and scan the code.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 6");
+log("Page opened, version 7");
 drawScenes();
 draw();
 
@@ -4262,7 +4536,7 @@ async function resume() {
     try { await connect(b, { device, quiet: true }); toast(`${b.name} is back`); } catch { /* logged; the Connect button still works */ }
   }
 }
-resume().catch(e => log(`Can't look up earlier bulbs: ${e.message}`));
+if (!remoteKey) resume().catch(e => log(`Can't look up earlier bulbs: ${e.message}`));
 </script>
 </body>
 </html>

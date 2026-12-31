@@ -2,9 +2,12 @@
 
 Controls IKEA KAJPLATS bulbs over Bluetooth. No hub, no account, nothing to install.
 
-Open https://silvertmail-star.github.io/bulbs/ in Chrome or Edge on a Windows PC, or in Chrome on Android.
-Or run it from this folder: double-click `start.bat` and keep the small black window open while using it.
-For a desktop icon, double-click `add-shortcut.bat` once and leave the folder where it is.
+There are two ways to use it:
+
+- **Website:** open https://silvertmail-star.github.io/bulbs/ in Chrome or Edge on a Windows PC, or in Chrome on Android.
+- **PC version:** double-click `start.bat` in this folder and keep the small black window open. It does the same, and
+  it can also turn a phone into a remote. For a desktop icon, double-click `add-shortcut.bat` once and leave the
+  folder where it is.
 
 ## Add a bulb
 
@@ -28,10 +31,21 @@ This uses the channel a Matter bulb opens for its first setup, and Matter limits
 After reloading the page, each bulb has to be picked in the browser's list again. Names, codes and scenes are
 remembered. Only one device can be connected to a bulb at a time.
 
-## iPhone, iPad and Mac
+## A phone as the remote, iPhones too
 
-Apple blocks apps from writing to Matter devices over Bluetooth, so no browser on an iPhone can control the bulbs
-directly, Bluefy included. An Apple engineer confirms it here: https://github.com/project-chip/connectedhomeip/issues/31135
+1. Start the PC version, connect the bulbs there, and press **Phone remote**.
+2. If Windows asks about the firewall, choose Allow.
+3. Scan the code with the phone's camera. The phone has to be on the same Wi-Fi as the PC.
+
+The PC does the Bluetooth, so it has to stay awake, near the bulbs, with the page and the black window open. The phone
+only sends commands. They stay inside your Wi-Fi, and the codes never leave the PC. To keep the remote at hand, add
+the page to the phone's home screen. If the PC gets a new address from the router, scan the code again.
+
+## Why an iPhone can't do it alone
+
+Apple blocks apps from writing to Matter devices over Bluetooth, so no browser on an iPhone or iPad can control the
+bulbs directly, Bluefy included. The same goes for Macs. An Apple engineer confirms it here:
+https://github.com/project-chip/connectedhomeip/issues/31135
 
 Apple has a temporary developer profile that lifts the block, "Bluetooth Central Matter Client Developer Mode". It is
 meant for app developers, it expires, and it is untested with this page:
@@ -43,7 +57,8 @@ Turn the bulb off and on and try again: the page then uses smaller packets by it
 open "The bulb won't connect" in the Add bulb window and tick "Show every Bluetooth device". "Technical log" at the
 bottom of the page shows what happened. It doesn't contain the codes.
 
-The codes are saved only in the browser where they are typed. They are not in this file or on the website.
+The codes are saved only in the browser where they are typed. They are not in this folder or on the website. The
+website and the PC version save separately, so bulbs have to be added in each.
 
 ## Credits
 
