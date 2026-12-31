@@ -168,6 +168,7 @@ dialog details { margin-top: 0; }
     <label for="newname">Name</label>
     <input type="text" id="newname" maxlength="30" autocomplete="off" placeholder="Desk">
     <p class="error" id="pairerror" role="alert" hidden></p>
+    <button type="button" class="btn" id="copylog2" hidden>Copy log</button>
     <details>
       <summary>The bulb won't connect</summary>
       <label class="check"><input type="checkbox" id="showall">Show every Bluetooth device in the list</label>
@@ -3461,6 +3462,8 @@ return { Lamp, parseCode, uint: u };
 // ---------- the app ----------
 const $ = id => document.getElementById(id);
 
+const onApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
 // ---------- storage: everything stays in this browser ----------
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const store = (key, value) => { if (!demo) try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
@@ -3521,7 +3524,7 @@ function toError(e, step) {
   try { raw = typeof e === "object" ? JSON.stringify(e) : String(e); } catch { raw = String(e); }
   return Object.assign(new Error(`the browser gave no reason (${raw}) at: ${step || "start"}`), { code: "unknown" });
 }
-const explain = e => PROBLEMS[e.code] ?? PROBLEMS[e.name] ?? `Couldn't connect: ${e.message}`;
+const explain = e => PROBLEMS[e.code] ?? PROBLEMS[e.name] ?? (e.code === "step" ? `${e.message}. Turn the bulb off and on and try again. If it fails again, press Copy log and send the log.` : `Couldn't connect: ${e.message}`);
 const fault = code => Object.assign(new Error(code), { code });
 
 // ---------- connecting ----------
@@ -3529,9 +3532,11 @@ const fault = code => Object.assign(new Error(code), { code });
 const MATTER = "0000fff6-0000-1000-8000-00805f9b34fb";
 async function chooseDevice() {
   const byService = { filters: [{ services: [MATTER] }], optionalServices: [MATTER] };
+  // Bluefy only opens services named in filters and ignores optionalServices, so there "show every device" means any name.
+  const anyName = { filters: [{ services: [MATTER] }, ...[..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"].map(namePrefix => ({ namePrefix }))], optionalServices: [MATTER] };
   const everything = { acceptAllDevices: true, optionalServices: [MATTER] };
   const usual = { filters: [{ services: [MATTER] }, ...["MATTER", "KAJPLATS", "LED"].map(namePrefix => ({ namePrefix }))], optionalServices: [MATTER] };
-  const ways = $("showall").checked ? [everything] : [usual, byService, everything];
+  const ways = $("showall").checked ? (onApple ? [anyName, everything] : [everything]) : [usual, byService, everything];
   for (;;) {
     const started = Date.now();
     try { return await navigator.bluetooth.requestDevice(ways.shift()); } catch (e) {
@@ -3540,6 +3545,75 @@ async function chooseDevice() {
       if (e instanceof Error || e?.message || Date.now() - started > 800 || !ways.length) throw e;
     }
   }
+}
+
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+// Smooths over differences between Web Bluetooth browsers, mainly Bluefy on iPhone,
+// and names the exact step when something fails.
+function tame(server, device) {
+  const name = device.name || "a device without a name";
+  async function attempt(what, ways, rounds = 1) {
+    let last;
+    for (let round = 0; round < rounds; round++) {
+      if (round) await pause(700);
+      for (const [label, way] of ways) {
+        try {
+          const result = await way();
+          if (result === null) throw new Error("empty answer");
+          log(`${what}: ok (${label})`);
+          return result;
+        } catch (e) {
+          last = e;
+          log(`${what}: ${label} failed: ${e?.name ?? ""} ${e?.message ?? String(e)}`);
+        }
+      }
+    }
+    throw Object.assign(new Error(`${what} failed on “${name}” (${last?.message ?? String(last)})`), { code: "step", cause: last });
+  }
+  const bytes = v => {
+    if (v instanceof DataView) return v;
+    if (v instanceof ArrayBuffer) return new DataView(v);
+    if (ArrayBuffer.isView(v)) return new DataView(v.buffer, v.byteOffset, v.byteLength);
+    return null;
+  };
+  function tameCharacteristic(c) {
+    const handlers = new Map();
+    let method;
+    return {
+      async writeValueWithResponse(data) {
+        const fresh = () => new Uint8Array(data).buffer; // a clean copy, not a view into a bigger buffer
+        if (method) return c[method](fresh());
+        const ways = ["writeValueWithResponse", "writeValue"].filter(m => typeof c[m] === "function");
+        await attempt("Sending the first message", ways.map(m => [m, async () => { await c[m](fresh()); method = m; return true; }]));
+      },
+      startNotifications: () => attempt("Listening for answers", [["startNotifications", async () => { await c.startNotifications(); return true; }]], 3),
+      addEventListener(type, handler) {
+        const wrapped = e => {
+          const value = bytes(e?.target?.value) ?? bytes(c.value) ?? bytes(e?.detail?.value);
+          if (value) handler({ target: { value } });
+          else log("The bulb answered in a form this page can't read");
+        };
+        handlers.set(handler, wrapped);
+        c.addEventListener(type, wrapped);
+      },
+      removeEventListener(type, handler) { c.removeEventListener?.(type, handlers.get(handler)); },
+    };
+  }
+  return {
+    disconnect: () => server.disconnect ? server.disconnect() : device.gatt.disconnect(),
+    get connected() { return server.connected; },
+    async getPrimaryService() {
+      log(`Device name: ${name}`);
+      if (onApple) await pause(500); // iPhones need a moment to discover services
+      const service = await attempt("Finding the Matter service",
+        [MATTER, "fff6", "FFF6", MATTER.toUpperCase()].map(id => [id, () => server.getPrimaryService(id)]), 3);
+      return {
+        getCharacteristic: async id => tameCharacteristic(await attempt(id.endsWith("11") ? "Finding the send channel" : "Finding the answer channel",
+          [id, id.toUpperCase()].map(form => [form === id ? "lower case" : "upper case", () => service.getCharacteristic(form)]), 2)),
+      };
+    },
+  };
 }
 
 function withTimeout(promise, ms) {
@@ -3574,7 +3648,7 @@ async function connect(b, onStep, device) {
     lamp = new Lamp({ log, onClose: () => lost(b, lamp) });
     // addEventListener rather than an on… property, because iPhone browsers like Bluefy may only support this form.
     device.addEventListener?.("gattserverdisconnected", () => { log(`${b.name}: Bluetooth disconnected`); lamp.btp?.close(); lost(b, lamp); }, { once: true });
-    await lamp.connect(server, pin, { small: $("small").checked, step });
+    await lamp.connect(tame(server, device), pin, { small: $("small").checked, step });
     await lamp.arm(180).catch(e => log(`Fail-safe: ${e.message}`));
     lamp.keepAlive();
     await readBulb(b, lamp);
@@ -3936,11 +4010,12 @@ $("savescene").onsubmit = e => {
 
 // ---------- adding and editing ----------
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
-$("add").onclick = () => { $("pairerror").hidden = true; $("pairbox").showModal(); $("code").focus(); };
+$("add").onclick = () => { $("copylog2").hidden = true; $("pairerror").hidden = true; $("pairbox").showModal(); $("code").focus(); };
 $("pairform").onsubmit = async e => {
   e.preventDefault();
+  $("copylog2").hidden = true;
   const digits = $("code").value.replace(/\D/g, "");
-  const fail = err => { $("pairerror").textContent = explain(err); $("pairerror").hidden = false; };
+  const fail = err => { $("pairerror").textContent = explain(err); $("pairerror").hidden = false; $("copylog2").textContent = "Copy log"; $("copylog2").hidden = false; };
   $("pairerror").hidden = true;
   if (demo) return addDemoBulb();
   try { parseCode(digits); } catch (err) { return fail(err); }
@@ -3991,11 +4066,18 @@ $("remove").onclick = () => {
   draw();
 };
 
-$("copylog").onclick = async () => {
+$("copylog").onclick = $("copylog2").onclick = async () => {
   try {
     await navigator.clipboard.writeText(`${navigator.userAgent}\n${lines.join("\n")}`);
     toast("Log copied");
-  } catch { getSelection().selectAllChildren($("log")); toast("Log selected. Copy it by hand."); }
+    $("copylog2").textContent = "Log copied";
+  } catch {
+    $("pairbox").close();
+    document.querySelector("main").hidden = false;
+    $("log").closest("details").open = true;
+    getSelection().selectAllChildren($("log"));
+    toast("Log selected. Copy it by hand.");
+  }
 };
 $("small").checked = load("small", false);
 $("small").onchange = e => store("small", e.target.checked);
@@ -4028,14 +4110,14 @@ $("trydemo").onclick = () => {
 // ---------- start ----------
 if (!navigator.bluetooth) {
   $("unsupported").hidden = false;
-  const apple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const apple = onApple;
   $("unsupported").textContent = apple
     ? "Safari and Chrome on iPhone can't use Bluetooth. Install the free Bluefy browser from the App Store and open this address in it."
     : isSecureContext ? "This browser can't use Bluetooth. Open the page in Chrome or Edge on a computer, or in Chrome on Android."
     : "Bluetooth needs a secure address. Open this page with start.bat or from an https address.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 3");
+log("Page opened, version 4");
 drawScenes();
 draw();
 
