@@ -38,6 +38,19 @@ On a phone or tablet the screen stays on while bulbs are connected, because a sl
 
 Names, codes and scenes are remembered. Only one device can be connected to a bulb at a time.
 
+## Wake-up light
+
+Switch on **Wake-up light**, choose a time and the days, and the lights that are off then turn on by themselves, slowly
+from warm to bright or at once. **Try it** shows the whole thing in 10 seconds. With no day chosen it happens once.
+
+This page does it, not the bulbs. So during the night:
+
+- The wall switch stays on, and the lights are turned off in the app.
+- The page stays open and in front, on a device that is plugged in and near the bulbs. It keeps the screen on, and
+  turns into a dark clock a minute after the lights go out. A tap brings the controls back.
+
+If the connection breaks during the night, the lights stay off. Keep a normal alarm until it has worked for a few nights.
+
 ## A phone as the remote, iPhones too
 
 1. Start the PC version, connect the bulbs there, and press **Phone remote**.

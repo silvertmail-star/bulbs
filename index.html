@@ -84,6 +84,21 @@ h3 { font-size: 17px; margin-bottom: 14px; }
 .scenes li .btn { background: none; box-shadow: none; display: flex; align-items: center; gap: 10px; }
 .scenes li .btn:last-child { padding: 0 16px 0 4px; font-size: 20px; color: var(--soft); }
 .sw { display: flex; } .sw i { width: 14px; height: 14px; border-radius: 50%; background: var(--c); } .sw i + i { margin-left: -5px; }
+.dawn { margin-top: 36px; }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; }
+.line h3 { margin: 0 auto 0 0; }
+#dawnbox { margin-top: 16px; display: grid; gap: 14px; }
+#dawntext { margin: 0; color: var(--soft); }
+#dawntime { font-size: 22px; font-weight: 600; padding: 0 16px; }
+.days { display: flex; gap: 8px; flex: 1 1 300px; }
+#dawntry { margin-left: auto; }
+.days button { flex: 1; max-width: 44px; height: 44px; padding: 0; border-radius: 22px; background: var(--face); box-shadow: var(--raise); font-size: 14px; color: var(--soft); }
+.days button[aria-pressed=true] { background: var(--fire); color: #1a0d00; font-weight: 600; }
+input[type=time], select { min-height: 44px; border: 0; border-radius: 22px; background: var(--well); box-shadow: var(--sink); }
+select { flex: 1 1 150px; min-width: 0; padding: 0 14px; font: inherit; color: inherit; }
+option { background: #1d1d1d; }
+#night { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; background: #000; color: #7a3a0c; text-align: center; cursor: none; user-select: none; }
+#nightclock { display: block; font-size: clamp(64px, 18vw, 150px); font-weight: 300; line-height: 1.1; font-variant-numeric: tabular-nums; }
 form.row { display: flex; gap: 12px; }
 input[type=text] { flex: 1; min-width: 0; min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; background: var(--well); box-shadow: var(--sink); }
 ::placeholder { color: #85817c; opacity: 1; }
@@ -108,12 +123,13 @@ dialog details { margin-top: 0; }
   .panel { grid-template-columns: 1fr; gap: 26px; }
   .lamps { gap: 12px; } .lamp { flex-basis: 78px; border-radius: 24px; }
   .card { padding: 22px 20px; }
+  .days { order: 1; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
 #phonecode svg { display: block; width: min(240px, 100%); margin: 4px auto 14px; border-radius: 14px; }
 #phonelink { overflow-wrap: anywhere; text-align: center; color: var(--ink); }
-.remote :is(#add, #edit, #savescene, details, #scenes .btn + .btn) { display: none !important; }
+.remote :is(#add, #dawn, #edit, #savescene, details, #scenes .btn + .btn) { display: none !important; }
 dialog a { color: var(--orange); }
 </style>
 </head>
@@ -156,6 +172,17 @@ dialog a { color: var(--orange); }
       <input type="text" id="scenename" maxlength="30" placeholder="Save these lights as…" aria-label="Scene name" required>
       <button class="btn">Save</button>
     </form>
+  </section>
+  <section class="dawn" id="dawn">
+    <div class="line"><h3>Wake-up light</h3><button class="switch" id="dawnon" role="switch" aria-checked="false" aria-label="Wake-up light">Off</button></div>
+    <div id="dawnbox" hidden>
+      <div class="line"><input type="time" id="dawntime" aria-label="Time" required><div class="days" id="dawndays" role="group" aria-label="Days"></div><button class="btn plain" id="dawntry">Try it</button></div>
+      <div class="line">
+        <select id="dawnminutes" aria-label="How slowly"><option value="0">At once</option><option value="5">Slowly, 5 min</option><option value="15">Slowly, 15 min</option><option value="30">Slowly, 30 min</option></select>
+        <select id="dawnlight" aria-label="Which light"></select>
+      </div>
+      <p id="dawntext"></p>
+    </div>
   </section>
   <details>
     <summary>Technical log</summary>
@@ -201,6 +228,7 @@ dialog a { color: var(--orange); }
     </div>
   </form>
 </dialog>
+<div id="night" hidden><div id="nightbox"><b id="nightclock"></b><span id="nighttext"></span></div></div>
 <dialog id="phonebox">
   <h2>Phone remote</h2>
   <div id="phonehere" hidden>
@@ -3520,6 +3548,11 @@ const saved = key => { const list = load(key, []); return Array.isArray(list) ? 
 let bulbs = remoteKey ? [] : saved("bulbs").filter(b => /^\d{11}$|^\d{21}$/.test(b.code)).map(({ id, code, name, deviceId, label, strict, patient }) => ({ id, code, name: String(name || "Bulb"), deviceId, label: typeof label === "string" ? label : "", strict: strict === true, patient: patient === true, ...freshState() }));
 let scenes = remoteKey ? [] : saved("scenes").filter(s => s.states && typeof s.states === "object").map(s => ({ ...s, name: String(s.name || "Scene") }));
 let selected = new Set(bulbs.map(b => b.id));
+let dawn = (d => ({
+  on: d.on === true, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(d.time) ? d.time : "07:00",
+  days: Array.isArray(d.days) ? [0, 1, 2, 3, 4, 5, 6].filter(x => d.days.includes(x)) : [1, 2, 3, 4, 5],
+  minutes: [0, 5, 15, 30].includes(d.minutes) ? d.minutes : 15, scene: typeof d.scene === "string" ? d.scene : "",
+}))(remoteKey ? {} : load("dawn", {}) || {});
 const saveBulbs = () => store("bulbs", bulbs.map(({ id, code, name, deviceId, label, strict, patient }) => ({ id, code, name, deviceId, label, strict, patient })));
 const saveScenes = () => store("scenes", scenes);
 const newId = () => Math.random().toString(36).slice(2, 10);
@@ -3618,10 +3651,10 @@ async function chooseDevice(b) {
 }
 
 // Browsers slow down the timers of a page in the background, but not those of a worker. While a phone is the
-// remote, the page on the PC is usually in the background.
+// remote, the page on the PC is usually in the background, and at night its screen may be off.
 let clock;
 function pause(ms) {
-  if (!hosting) return new Promise(r => setTimeout(r, ms));
+  if (!hosting && !(dawn.on && document.visibilityState !== "visible")) return new Promise(r => setTimeout(r, ms));
   clock ??= new Worker(URL.createObjectURL(new Blob(["onmessage = e => setTimeout(() => e.ports[0].postMessage(0), e.data)"])));
   return new Promise(r => { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { port1.close(); r(); }; clock.postMessage(ms, [port2]); });
 }
@@ -4049,10 +4082,10 @@ function glow(b) {
   return `rgb(${[1, 2, 3].map(n => Math.round(a[n] + (z[n] - a[n]) * t)).join(" ")})`;
 }
 
-// ---------- phones: a locked screen drops Bluetooth, so keep it on while connected ----------
+// ---------- a sleeping phone drops Bluetooth, and a sleeping PC can't turn the lights on in the morning ----------
 let wake = null, waking = false;
 async function keepAwake() {
-  const want = onPhone && !remoteKey && !demo && document.visibilityState === "visible" && bulbs.some(b => b.online);
+  const want = (onPhone || dawn.on) && !remoteKey && !demo && document.visibilityState === "visible" && bulbs.some(b => b.online);
   if (!want) { wake?.release().catch(() => {}); wake = null; return; }
   if (wake || waking || !navigator.wakeLock) return;
   waking = true;
@@ -4185,6 +4218,7 @@ function drawScenes() {
     li.append(use, del);
     return li;
   }));
+  showDawnLights();
   publish();
 }
 function useScene(scene) {
@@ -4254,6 +4288,128 @@ $("savescene").onsubmit = e => {
   saveScenes();
   drawScenes();
 };
+
+// ---------- wake-up light ----------
+// Everything happens in this page, so it has to stay open, awake and connected until the morning.
+for (const [text, day] of [["Mo", 1], ["Tu", 2], ["We", 3], ["Th", 4], ["Fr", 5], ["Sa", 6], ["Su", 0]]) {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.textContent = text;
+  el.value = day;
+  el.onclick = () => setDawn({ days: dawn.days.includes(day) ? dawn.days.filter(d => d !== day) : [...dawn.days, day] });
+  $("dawndays").append(el);
+}
+function showDawn() {
+  $("dawnon").setAttribute("aria-checked", dawn.on);
+  $("dawnon").textContent = dawn.on ? "On" : "Off";
+  $("dawnbox").hidden = !dawn.on;
+  if ($("dawntime").value !== dawn.time) $("dawntime").value = dawn.time; // not while someone is typing it
+  $("dawnminutes").value = dawn.minutes;
+  for (const el of $("dawndays").children) el.setAttribute("aria-pressed", dawn.days.includes(+el.value));
+  showDawnLights();
+  watchDawn();
+  keepAwake();
+}
+function showDawnLights() {
+  const list = [["", "White light"], ...scenes.map(s => [s.id, s.name])];
+  $("dawnlight").replaceChildren(...list.map(([value, text]) => new Option(text, value)));
+  $("dawnlight").value = list.some(([id]) => id === dawn.scene) ? dawn.scene : "";
+}
+function setDawn(change) {
+  dawn = { ...dawn, ...change };
+  dawnNext = nextDawn(new Date());
+  store("dawn", dawn);
+  showDawn();
+}
+// No days means once: the first time the clock shows this.
+function nextDawn(now) {
+  const [hours, minutes] = dawn.time.split(":").map(Number);
+  for (let i = 0; i < 8; i++) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, hours, minutes);
+    if (day > now && (!dawn.days.length || dawn.days.includes(day.getDay()))) return day.getTime();
+  }
+}
+let dawnNext = 0, dawning = null, touchedAt = Date.now();
+function watchDawn() {
+  const now = new Date();
+  if (dawn.on && !dawnNext) dawnNext = nextDawn(now);
+  const late = now - dawnNext;
+  if (dawn.on && late >= 0) {
+    if (late < 20 * MINUTE) sunrise(dawn.minutes * MINUTE);
+    else { // a device that slept through it shouldn't surprise anyone hours later
+      log(`Wake-up light: ${Math.round(late / MINUTE)} minutes late, so skipped`);
+      toast(`The wake-up light missed ${dawn.time}, because this device was asleep.`, true);
+    }
+    if (!dawn.days.length) return setDawn({ on: false });
+    dawnNext = nextDawn(now);
+  }
+  showDawnState();
+}
+function showDawnState() {
+  if (!dawn.on) return showNight(false);
+  const now = new Date(), next = new Date(dawnNext), days = Math.round((new Date(next).setHours(12, 0, 0, 0) - new Date(now).setHours(12, 0, 0, 0)) / 864e5);
+  const when = `${days ? days === 1 ? "tomorrow" : next.toLocaleDateString("en", { weekday: "long" }) : "today"} at ${dawn.time}`;
+  const online = bulbs.filter(b => b.online);
+  const text = dawning ? "The lights are getting brighter. Touch any control to stop that."
+    : !online.length ? `Next time: ${when}. No bulb is connected yet, so nothing would turn on.`
+    : `Next time: ${when}. Turn the lights off here, not at the wall, and leave this page open on a device that is plugged in.`;
+  if ($("dawntext").textContent !== text) $("dawntext").textContent = text;
+  // At night a lit page would be the brightest thing in the room.
+  showNight(online.length > 0 && !online.some(b => b.on) && !asked && !document.querySelector("dialog[open]") && now - touchedAt > MINUTE);
+  if ($("night").hidden) return;
+  $("nightclock").textContent = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
+  $("nighttext").textContent = `Lights: ${when}`;
+  // Moving a little every minute keeps the picture from burning into the screen.
+  $("nightbox").style.transform = `translate(${(now.getMinutes() % 7 - 3) * 8}px, ${(now.getMinutes() % 5 - 2) * 14}px)`;
+}
+function showNight(on) {
+  if ($("night").hidden !== on) return;
+  $("night").hidden = !on;
+}
+// From almost nothing to full brightness. A bulb that is already on, or that someone touches meanwhile, is left alone.
+async function sunrise(length, trial) {
+  const scene = scenes.find(s => s.id === dawn.scene), run = (dawning = {}), marks = new Map();
+  for (const b of bulbs) if (b.online && (trial || !b.on) && (!scene || scene.states[b.id]?.on)) marks.set(b, b.touched);
+  log(`Wake-up light: ${marks.size} of ${bulbs.length} bulbs, ${Math.round(length / 1000)} s`);
+  if (!marks.size && !bulbs.some(b => b.online)) toast("The wake-up light couldn't turn on, because no bulb is connected.", true);
+  showDawnState();
+  const start = Date.now(), done = new Map();
+  while (dawning === run && marks.size) {
+    const part = length ? Math.min(1, (Date.now() - start) / length) : 1;
+    for (const [b, mark] of marks) {
+      if (!b.online || b.touched !== mark || !bulbs.includes(b)) { marks.delete(b); continue; }
+      const s = scene?.states[b.id];
+      const look = { brightness: Math.max(1, Math.round((s?.brightness ?? 100) * part ** 2)) };
+      if (!s) look.kelvin = Math.round((b.minKelvin + (Math.min(4000, b.maxKelvin) - b.minKelvin) * part) / 100) * 100;
+      else if (s.mode === "color") Object.assign(look, { hue: s.hue, sat: s.sat });
+      else look.kelvin = s.kelvin;
+      const news = JSON.stringify(look);
+      if (news === done.get(b)) continue;
+      done.set(b, news);
+      b.on = true; // the brightness turns it on by itself, without a flash of the old brightness
+      apply(b, look);
+      marks.set(b, b.touched);
+    }
+    draw();
+    if (part === 1) break;
+    await pause(Math.min(5000, Math.max(250, length / 200)));
+  }
+  if (dawning === run) dawning = null;
+  showDawnState();
+}
+$("dawnon").onclick = () => setDawn({ on: !dawn.on });
+$("dawntime").onchange = e => (e.target.value ? setDawn({ time: e.target.value.slice(0, 5) }) : showDawn());
+$("dawnminutes").onchange = e => setDawn({ minutes: +e.target.value });
+$("dawnlight").onchange = e => setDawn({ scene: e.target.value });
+$("dawntry").onclick = () => (bulbs.some(b => b.online) ? sunrise(10000, true) : toast("Connect a bulb first."));
+$("night").onclick = () => { touchedAt = Date.now(); showNight(false); };
+addEventListener("pointerdown", () => (touchedAt = Date.now()), true);
+addEventListener("keydown", e => {
+  touchedAt = Date.now();
+  if ($("night").hidden) return;
+  e.preventDefault(); // the first key only wakes the page
+  showNight(false);
+}, true);
 
 // ---------- adding and editing ----------
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => {
@@ -4582,9 +4738,11 @@ if (!remoteKey && (onIphone || !navigator.bluetooth)) {
     : "This link is incomplete. Press Phone remote on the PC and scan the code.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened, version 9");
+log("Page opened, version 10");
 drawScenes();
 draw();
+showDawn();
+(async () => { if (!remoteKey) for (;;) { await pause(5000); watchDawn(); } })();
 
 // Some browsers remember bulbs that were picked before. There, reconnect without asking again.
 async function resume() {
