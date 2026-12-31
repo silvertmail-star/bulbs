@@ -195,7 +195,8 @@ dialog details { margin-top: 0; }
 
 <script type="module">
 // ---------- Bluetooth and Matter engine ----------
-// From https://github.com/Pronoob69/Claude-fixes (kajplats-bluetooth-remote), unchanged.
+// From https://github.com/Pronoob69/Claude-fixes (kajplats-bluetooth-remote).
+// One change: the service is named in full, because Bluefy refuses the number.
 // It includes noble-curves and noble-hashes, MIT License, (c) 2022 Paul Miller (paulmillr.com).
 const { Lamp, parseCode, uint } = (() => {
 // node_modules/@noble/hashes/_u64.js
@@ -2972,7 +2973,7 @@ var p256 = /* @__PURE__ */ ecdsa(p256_Point, sha256);
 // src/matter.js
 var P = p256.Point;
 var N_ORDER = P.CURVE().n;
-var SVC = 65526;
+var SVC = "0000fff6-0000-1000-8000-00805f9b34fb"; // full form of 0xFFF6, needed by Bluefy on iPhone
 var C1 = "18ee2ef5-263d-4559-959f-4f9c429f9d11";
 var C2 = "18ee2ef5-263d-4559-959f-4f9c429f9d12";
 var te = new TextEncoder();
@@ -3509,15 +3510,37 @@ const PROBLEMS = {
   timeout: "The bulb stopped answering. Turn it off and on, then try again.",
   closed: "The connection broke. Turn the bulb off and on, then try again.",
   NotFoundError: "No bulb was picked. If it wasn't in the list, turn it off and on and try again.",
+  "no-pick": "No bulb was picked, or Bluetooth is off. Check that Bluetooth is on and allowed for this browser, then turn the bulb off and on and try again.",
   SecurityError: "The browser blocked Bluetooth. Allow it in the phone or browser settings, and open this page from an https address or start.bat.",
 };
+// Bluefy on iPhone rejects with a bare number instead of an Error, so give every failure a name and a message.
+function toError(e, step) {
+  if (e instanceof Error || e?.message) return e;
+  if (step === STEPS.choose && (e === 2 || e === "2")) return Object.assign(new Error("Bluefy answered 2"), { code: "no-pick" });
+  let raw;
+  try { raw = typeof e === "object" ? JSON.stringify(e) : String(e); } catch { raw = String(e); }
+  return Object.assign(new Error(`the browser gave no reason (${raw}) at: ${step || "start"}`), { code: "unknown" });
+}
 const explain = e => PROBLEMS[e.code] ?? PROBLEMS[e.name] ?? `Couldn't connect: ${e.message}`;
 const fault = code => Object.assign(new Error(code), { code });
 
 // ---------- connecting ----------
-const filters = [{ services: [0xfff6] }, { namePrefix: "MATTER" }, { namePrefix: "KAJPLATS" }, { namePrefix: "LED" }];
-const chooseDevice = () => navigator.bluetooth.requestDevice(
-  $("showall").checked ? { acceptAllDevices: true, optionalServices: [0xfff6] } : { filters, optionalServices: [0xfff6] });
+// The full form of 0xFFF6. Bluefy refuses the short number.
+const MATTER = "0000fff6-0000-1000-8000-00805f9b34fb";
+async function chooseDevice() {
+  const byService = { filters: [{ services: [MATTER] }], optionalServices: [MATTER] };
+  const everything = { acceptAllDevices: true, optionalServices: [MATTER] };
+  const usual = { filters: [{ services: [MATTER] }, ...["MATTER", "KAJPLATS", "LED"].map(namePrefix => ({ namePrefix }))], optionalServices: [MATTER] };
+  const ways = $("showall").checked ? [everything] : [usual, byService, everything];
+  for (;;) {
+    const started = Date.now();
+    try { return await navigator.bluetooth.requestDevice(ways.shift()); } catch (e) {
+      log(`Bulb list: ${e?.name ?? ""} ${e?.message ?? String(e)} after ${Date.now() - started} ms`);
+      // An instant wordless refusal means the browser disliked the request. A slow one means the person cancelled.
+      if (e instanceof Error || e?.message || Date.now() - started > 800 || !ways.length) throw e;
+    }
+  }
+}
 
 function withTimeout(promise, ms) {
   let timer;
@@ -3542,7 +3565,7 @@ async function connect(b, onStep, device) {
     let server;
     for (let attempt = 1; !server; attempt++) {
       try { server = await withTimeout(device.gatt.connect(), 20000); } catch (e) {
-        log(`Attempt ${attempt}: ${e.message}`);
+        log(`Attempt ${attempt}: ${toError(e, "link").message}`);
         device.gatt.disconnect();
         if (attempt === 3) throw e;
         await new Promise(r => setTimeout(r, 700 * attempt));
@@ -3550,7 +3573,7 @@ async function connect(b, onStep, device) {
     }
     lamp = new Lamp({ log, onClose: () => lost(b, lamp) });
     // addEventListener rather than an on… property, because iPhone browsers like Bluefy may only support this form.
-    device.addEventListener("gattserverdisconnected", () => { log(`${b.name}: Bluetooth disconnected`); lamp.btp?.close(); lost(b, lamp); }, { once: true });
+    device.addEventListener?.("gattserverdisconnected", () => { log(`${b.name}: Bluetooth disconnected`); lamp.btp?.close(); lost(b, lamp); }, { once: true });
     await lamp.connect(server, pin, { small: $("small").checked, step });
     await lamp.arm(180).catch(e => log(`Fail-safe: ${e.message}`));
     lamp.keepAlive();
@@ -3559,7 +3582,8 @@ async function connect(b, onStep, device) {
     Object.assign(b, { lamp, device, online: true, leaving: false, since: Date.now(), deviceId: device.id });
     if (bulbs.includes(b)) saveBulbs();
     log(`${b.name}: connected`);
-  } catch (e) {
+  } catch (reason) {
+    const e = toError(reason, b.step);
     log(`${b.name}: failed [${e.code ?? e.name}] ${e.message}`);
     if (lamp) await lamp.bye().catch(() => {});
     else if (device) device.gatt.disconnect();
@@ -4011,7 +4035,7 @@ if (!navigator.bluetooth) {
     : "Bluetooth needs a secure address. Open this page with start.bat or from an https address.";
 }
 addEventListener("beforeunload", () => { for (const b of bulbs) { b.leaving = true; b.device?.gatt.disconnect(); } });
-log("Page opened");
+log("Page opened, version 3");
 drawScenes();
 draw();
 
